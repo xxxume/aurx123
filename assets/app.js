@@ -68,7 +68,7 @@
         { key: 'bulk', label: '批量与导入', icon: 'layers-3' },
         { key: 'site', label: '站点设置', icon: 'palette' }
       ],
-      settingsForm: { site_name: '', owner_name: '', owner_avatar: '', access_mode: 'hybrid', global_guest_password: '' },
+      settingsForm: { site_name: '', owner_name: '', owner_avatar: '', access_mode: 'hybrid', global_guest_password: '', favicon_mode: 'large' },
       settingsSaved: false,
       saving: false,
       savingPermId: null,
@@ -157,8 +157,26 @@
           this.siteName = (me.me.site && me.me.site.name) || this.siteName;
           this.ownerName = (me.me.site && me.me.site.owner) || this.ownerName;
           this.avatar = (me.me.site && me.me.site.avatar) || '';
+          // 会话级解锁：Cookie 是会话级的，但同一浏览器新开标签会继承它。
+          // 用 sessionStorage（每个标签独立）判定——新标签无标记则主动撤销解锁态，强制重新验证。
+          var unlocks = (me.me && me.me.unlocks) || [];
+          if (unlocks.length && !this._hasUnlockSession()) {
+            try { await this.api('/auth/revoke-unlock', { method: 'POST' }); } catch (e) { /* noop */ }
+          }
         } catch (e) { /* 未登录时保持默认 */ }
         await this.loadData();
+      },
+
+      // sessionStorage 兼容处理（隐私模式下可能抛错）
+      _hasUnlockSession() {
+        try { return sessionStorage.getItem('bm_unlock_session') === '1'; }
+        catch (e) { return true; } // 无法访问时退回宽松策略，避免反复撤销
+      },
+      _setUnlockSession() {
+        try { sessionStorage.setItem('bm_unlock_session', '1'); } catch (e) { /* noop */ }
+      },
+      _clearUnlockSession() {
+        try { sessionStorage.removeItem('bm_unlock_session'); } catch (e) { /* noop */ }
       },
 
       async loadData() {
@@ -185,7 +203,8 @@
             owner_name: s.owner_name || s.owner || '',
             owner_avatar: s.owner_avatar || s.avatar || '',
             access_mode: s.access_mode || 'hybrid',
-            global_guest_password: ''
+            global_guest_password: '',
+            favicon_mode: s.favicon_mode || 'large'
           };
           var pm = {};
           for (var i = 0; i < this.permissions.length; i++) pm[this.permissions[i].target_type + ':' + this.permissions[i].target_id] = this.permissions[i];
@@ -202,6 +221,11 @@
       },
 
       // ---------- 计算属性 ----------
+      get faviconMode() {
+        var m = (this.siteSettings && this.siteSettings.favicon_mode)
+          || (this.settingsForm && this.settingsForm.favicon_mode) || 'large';
+        return ['large', 'small', 'none'].indexOf(m) >= 0 ? m : 'large';
+      },
       get counts() {
         var c = { all: 0, recent: 0, star: 0, unfiled: 0, archive: 0, trash: 0 };
         var self = this;
@@ -414,6 +438,7 @@
       },
       async logout() {
         try { await this.api('/auth/logout', { method: 'POST' }); } catch (e) { /* noop */ }
+        this._clearUnlockSession();
         this.isAdmin = false; this.settingsOpen = false; this.selected = [];
         await this.load();
         this.toastMsg('已退出登录');
@@ -425,6 +450,7 @@
             method: 'POST',
             body: { type: this.lockedTarget.type, id: this.lockedTarget.id, password: this.unlockPassword }
           });
+          this._setUnlockSession();
           this.lockedTarget = null; this.unlockPassword = '';
           await this.loadData();
           this.toastMsg('解锁成功');
@@ -541,7 +567,8 @@
             site_name: this.settingsForm.site_name,
             owner_name: this.settingsForm.owner_name,
             owner_avatar: this.settingsForm.owner_avatar,
-            access_mode: this.settingsForm.access_mode
+            access_mode: this.settingsForm.access_mode,
+            favicon_mode: this.settingsForm.favicon_mode
           });
           this.siteName = this.settingsForm.site_name || this.siteName;
           this.ownerName = this.settingsForm.owner_name || this.ownerName;

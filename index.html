@@ -238,7 +238,7 @@
                     <template x-for="(b,idx) in group.items" :key="b.id">
                       <div :class="selected.includes(b.id) ? 'bg-[#E6E8F8]/40' : ''" class="group flex items-center gap-3 border-b border-[#F2F2F2] px-3 py-2.5 last:border-0 transition hover:bg-gray-50/80">
                         <input x-show="isAdmin" type="checkbox" :checked="selected.includes(b.id)" @change="toggleSelect(b.id)" class="h-3.5 w-3.5 shrink-0 cursor-pointer rounded border-gray-300 accent-[#3B49DF]" />
-                        <img :src="favicon(b)" @error="onFaviconError($event,b)" class="h-7 w-7 shrink-0 rounded-md bg-gray-50 object-contain" alt="" />
+                        <img x-show="faviconMode!=='none'" :src="favicon(b)" @error="onFaviconError($event,b)" :class="faviconMode==='large' ? 'h-11 w-11 rounded-lg' : 'h-7 w-7 rounded-md'" class="shrink-0 bg-gray-50 object-contain" alt="" />
                         <div class="min-w-0 flex-1">
                           <div class="flex items-center gap-1.5">
                             <a :href="b.url" target="_blank" rel="noopener" class="truncate text-[12.5px] font-medium text-gray-800 hover:text-[#3B49DF]" x-text="b.title"></a>
@@ -269,7 +269,7 @@
                     <template x-for="b in group.items" :key="b.id">
                       <div class="group relative rounded-xl border border-[#EAEAEA] bg-white p-3.5 transition hover:border-gray-300 hover:shadow-sm">
                         <div class="flex items-start gap-2.5">
-                          <img :src="favicon(b)" @error="onFaviconError($event,b)" class="h-8 w-8 shrink-0 rounded-lg bg-gray-50 object-contain" alt="" />
+                          <img x-show="faviconMode!=='none'" :src="favicon(b)" @error="onFaviconError($event,b)" :class="faviconMode==='large' ? 'h-14 w-14 rounded-xl' : 'h-8 w-8 rounded-lg'" class="shrink-0 bg-gray-50 object-contain" alt="" />
                           <div class="min-w-0 flex-1">
                             <a :href="b.url" target="_blank" rel="noopener" class="line-clamp-1 text-[12.5px] font-semibold text-gray-800 hover:text-[#3B49DF]" x-text="b.title"></a>
                             <div class="mt-0.5 truncate text-[10.5px] text-gray-400" x-text="b.domain"></div>
@@ -508,6 +508,18 @@
                     <div><label class="mb-1.5 block text-xs font-medium text-gray-600">站点名称</label><input x-model="settingsForm.site_name" class="field max-w-[380px]" /></div>
                     <div><label class="mb-1.5 block text-xs font-medium text-gray-600">站长昵称</label><input x-model="settingsForm.owner_name" class="field max-w-[380px]" /></div>
                     <div><label class="mb-1.5 block text-xs font-medium text-gray-600">头像 URL</label><input x-model="settingsForm.owner_avatar" class="field max-w-[380px]" placeholder="https://..." /></div>
+                  </div>
+                  <div class="mt-5 border-t border-[#F0F0F0] pt-4">
+                    <label class="mb-2 block text-xs font-medium text-gray-600">书签图标样式</label>
+                    <p class="mb-3 text-[11px] text-gray-400">控制书签列表中网站 Logo 的显示方式，影响所有访客与管理员。</p>
+                    <div class="grid max-w-[560px] grid-cols-3 gap-2">
+                      <template x-for="m in [{k:'large',t:'大图标',d:'醒目大图',icon:'image'},{k:'small',t:'小图标',d:'紧凑排列',icon:'layout-list'},{k:'none',t:'纯文字',d:'不显示 Logo',icon:'type'}]" :key="m.k">
+                        <button @click="settingsForm.favicon_mode=m.k" :class="settingsForm.favicon_mode===m.k?'border-[#3B49DF] bg-[#E6E8F8]/50 ring-1 ring-[#3B49DF]':'border-gray-200 hover:border-gray-300'" class="rounded-xl border p-3 text-left transition">
+                          <div class="flex items-center gap-1.5"><i :data-lucide="m.icon" class="h-3.5 w-3.5" :class="settingsForm.favicon_mode===m.k?'text-[#3B49DF]':'text-gray-400'"></i><span class="text-[12px] font-medium text-gray-800" x-text="m.t"></span></div>
+                          <div class="mt-1 text-[10px] text-gray-400" x-text="m.d"></div>
+                        </button>
+                      </template>
+                    </div>
                   </div>
                   <div class="mt-5 flex items-center gap-2"><button @click="saveSettings()" :disabled="saving" class="btn-primary disabled:opacity-60 disabled:cursor-not-allowed" x-text="saving?'保存中…':(settingsSaved?'✓ 已保存':'保存设置')">保存设置</button><button @click="previewGuest()" :disabled="saving" class="btn-secondary">预览访客视角</button><span x-show="saving" class="text-[11px] text-gray-400">保存中…</span></div>
                 </div>

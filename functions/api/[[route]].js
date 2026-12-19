@@ -138,8 +138,11 @@ async function verifyPassword(password, stored) {
     return constantEqual(b64url(bits), h);
   } catch { return false; }
 }
-function cookie(name, value, maxAge, secure) {
-  return `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}` + (secure ? '; Secure' : '');
+function cookie(name, value, maxAge, secure, session) {
+  // session=true 时不写 Max-Age，浏览器会话结束（关闭浏览器）即失效；
+  // 删除 Cookie 时仍传 session=false + maxAge=0，以便写入 Max-Age=0 清除。
+  const age = session ? '' : `; Max-Age=${maxAge}`;
+  return `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax${age}` + (secure ? '; Secure' : '');
 }
 
 // ---------- WebDAV 存储层 ----------
@@ -231,7 +234,8 @@ async function defaultData() {
     folders, tags, bookmarks, permissions,
     settings: {
       site_name: '我的书签库', owner_name: '站长', owner_avatar: '',
-      access_mode: 'hybrid', global_guest_password: ''
+      access_mode: 'hybrid', global_guest_password: '',
+      favicon_mode: 'large'
     }
   };
 }
@@ -242,6 +246,7 @@ function normalizeData(data) {
   data.tags = Array.isArray(data.tags) ? data.tags : [];
   data.permissions = Array.isArray(data.permissions) ? data.permissions : [];
   data.settings = data.settings && typeof data.settings === 'object' ? data.settings : {};
+  if (!['large', 'small', 'none'].includes(data.settings.favicon_mode)) data.settings.favicon_mode = 'large';
   for (const b of data.bookmarks) {
     b.tag_ids = Array.isArray(b.tag_ids) ? b.tag_ids.map(Number) : [];
     b.starred = b.starred ? 1 : 0;
@@ -381,6 +386,13 @@ async function handleLogout(ctx) {
   });
 }
 
+// 仅清除访客解锁态，保留管理员登录。用于前端检测到「新标签页继承了会话 Cookie」时主动失效。
+async function handleRevokeUnlock(ctx) {
+  return json({ ok: true }, 200, {
+    'Set-Cookie': cookie('bm_unlock', '', 0, ctx.secure)
+  });
+}
+
 async function handleMe(ctx) {
   return json({
     ok: true,
@@ -391,7 +403,8 @@ async function handleMe(ctx) {
       site: {
         name: ctx.settings.site_name || '我的书签库',
         owner: ctx.settings.owner_name || '站长',
-        avatar: ctx.settings.owner_avatar || ''
+        avatar: ctx.settings.owner_avatar || '',
+        favicon_mode: ctx.settings.favicon_mode || 'large'
       }
     }
   });
@@ -421,9 +434,11 @@ async function handleUnlock(ctx, b) {
   if (!valid) return fail('解锁密码错误', 401, 'BAD_PASSWORD');
   const unlocks = new Set(ctx.unlocks);
   unlocks.add(key);
-  const token = await signJWT({ u: [...unlocks] }, ctx.secret, 30 * 24 * 3600);
+  // 解锁态按"会话级"策略：签发会话 Cookie（无 Max-Age），关闭浏览器即失效需重新验证。
+  // JWT 本身仍保留 7 天有效期作为安全上限（防止签名被长期重放），但浏览器关闭后 Cookie 已丢失。
+  const token = await signJWT({ u: [...unlocks] }, ctx.secret, 7 * 24 * 3600);
   return json({ ok: true, unlocks: [...unlocks] }, 200, {
-    'Set-Cookie': cookie('bm_unlock', token, 30 * 24 * 3600, ctx.secure)
+    'Set-Cookie': cookie('bm_unlock', token, 0, ctx.secure, true)
   });
 }
 
@@ -461,7 +476,8 @@ async function handleBootstrap(ctx) {
         name: ctx.settings.site_name || '我的书签库',
         owner: ctx.settings.owner_name || '站长',
         avatar: ctx.settings.owner_avatar || '',
-        access_mode: ctx.mode
+        access_mode: ctx.mode,
+        favicon_mode: ctx.settings.favicon_mode || 'large'
       },
       me: { admin: ctx.admin, unlocks: [...ctx.unlocks] },
       storage: 'webdav'
@@ -596,11 +612,12 @@ async function handleMutate(ctx, b) {
 async function handleSettings(ctx, b) {
   const denied = requireAdmin(ctx);
   if (denied) return denied;
-  const allowed = ['site_name', 'owner_name', 'owner_avatar', 'access_mode'];
+  const allowed = ['site_name', 'owner_name', 'owner_avatar', 'access_mode', 'favicon_mode'];
   for (const k of allowed) {
     if (Object.prototype.hasOwnProperty.call(b, k)) {
       let v = String(b[k] || '');
       if (k === 'access_mode' && !['public', 'hybrid', 'private'].includes(v)) v = 'hybrid';
+      if (k === 'favicon_mode' && !['large', 'small', 'none'].includes(v)) v = 'large';
       ctx.settings[k] = v.slice(0, 500);
     }
   }
@@ -784,6 +801,7 @@ const routes = [
   ['POST', '/auth/logout', handleLogout],
   ['GET', '/auth/me', handleMe],
   ['POST', '/auth/unlock', handleUnlock],
+  ['POST', '/auth/revoke-unlock', handleRevokeUnlock],
   ['GET', '/bootstrap', handleBootstrap],
   ['GET', '/admin/all', handleAdminAll],
   ['POST', '/admin/mutate', handleMutate],
