@@ -59,6 +59,19 @@
       simpleParent: '',
       simpleColor: '#3B49DF',
 
+      // ---------- 批量操作弹窗 ----------
+      bulkDialog: null,
+      bulkTargetFolder: '',
+      bulkVisibility: 'public',
+      bulkPassword: '',
+      bulkBusy: false,
+      bulkPermOptions: [
+        { v: 'public', label: '公开', desc: '所有人可见', dot: 'bg-[#059669]', cls: 'border-[#059669] bg-[#ECFDF5]' },
+        { v: 'global_password', label: '全局访客密码', desc: '用站点统一密码解锁', dot: 'bg-[#D97706]', cls: 'border-[#D97706] bg-[#FFFBEB]' },
+        { v: 'independent', label: '独立密码', desc: '每条书签单独密码保护', dot: 'bg-[#D97706]', cls: 'border-[#D97706] bg-[#FFFBEB]' },
+        { v: 'admin_only', label: '仅管理员', desc: '访客完全不可见', dot: 'bg-[#4B5563]', cls: 'border-[#4B5563] bg-[#F3F4F6]' }
+      ],
+
       // ---------- 设置中心 ----------
       settingsOpen: false,
       settingsTab: 'access',
@@ -530,25 +543,42 @@
       },
 
       // ---------- 批量操作 ----------
-      async bulkAction(action) {
-        var payload = { ids: this.selected.slice(), action: action };
-        if (action === 'permission') {
-          var v = window.prompt('设置权限（public / global_password / independent / admin_only）：', 'public');
-          if (!v) return;
-          payload.visibility = v.trim();
-        }
+      bulkAction(action) {
         if (action === 'move') {
-          var hint = this.flatFolders.map(function (f) { return f.id + ' = ' + f.name; }).join('\n');
-          var id = window.prompt('输入目标文件夹 ID（留空 = 未分类）：\n' + hint, '');
-          if (id === null) return;
-          payload.folder_id = id.trim() || null;
+          this.bulkTargetFolder = '';
+          this.bulkDialog = 'move';
+          return;
         }
+        if (action === 'permission') {
+          this.bulkVisibility = 'public';
+          this.bulkPassword = '';
+          this.bulkDialog = 'permission';
+          return;
+        }
+        this.performBulk({ ids: this.selected.slice(), action: action });
+      },
+      async performBulk(payload) {
         try {
           await this.api('/admin/bulk', { method: 'POST', body: payload });
           this.selected = [];
+          this.bulkDialog = null;
           await this.loadData();
           this.toastMsg('批量操作完成');
         } catch (e) { this.toastMsg(e.message); }
+      },
+      async confirmBulk() {
+        if (this.bulkBusy) return;
+        if (!this.selected.length) { this.toastMsg('请先选择书签'); return; }
+        this.bulkBusy = true;
+        var payload = { ids: this.selected.slice(), action: this.bulkDialog };
+        if (this.bulkDialog === 'move') {
+          payload.folder_id = this.bulkTargetFolder === '' ? null : this.bulkTargetFolder;
+        } else if (this.bulkDialog === 'permission') {
+          payload.visibility = this.bulkVisibility;
+          payload.password = this.bulkPassword;
+        }
+        await this.performBulk(payload);
+        this.bulkBusy = false;
       },
 
       // ---------- 设置中心 ----------

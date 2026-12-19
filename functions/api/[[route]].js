@@ -719,7 +719,13 @@ async function handleBulk(ctx, b) {
     for (const bk of ctx.data.bookmarks) if (idSet.has(bk.id)) bk.folder_id = folderId;
   } else if (action === 'permission') {
     const v = String(b.visibility || 'public');
-    for (const id of ids) setPerm(ctx, 'bookmark', id, v, '');
+    if (!['public', 'global_password', 'independent', 'admin_only'].includes(v)) return fail('无效权限');
+    let hash = '';
+    if (v === 'independent') {
+      if (!b.password) return fail('请填写独立解锁密码');
+      hash = await hashPassword(b.password);
+    }
+    for (const id of ids) setPerm(ctx, 'bookmark', id, v, hash);
   } else return fail('无效的批量操作');
   await saveData(ctx);
   return json({ ok: true, affected: ids.length });
