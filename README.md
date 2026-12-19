@@ -119,12 +119,18 @@ Settings → Build & deployment，把 Deploy command 清空；或改为 `npx wra
 
 ## 排错：Settings 里「绑定」的「+ 添加」按钮是灰色 / 点不动
 
-根因：仓库里存在 `wrangler.toml` 或 `wrangler.jsonc`（含 `pages_build_output_dir`），Cloudflare 已把配置源切换为该文件，Dashboard 绑定界面被只读接管。
+根因：此前仓库里存在过 `wrangler.toml` / `wrangler.jsonc`（含 `pages_build_output_dir`），Cloudflare 把配置源切换成了「配置文件」，Dashboard 绑定界面被只读接管。删除文件后，**这个锁定状态仍挂在最近一次部署上，必须创建一个新的部署才会解除**。
 
-解决：
-1. 从仓库删除 `wrangler.toml` / `wrangler.jsonc`，提交并重新部署。
-2. 若按钮仍灰：进入项目 Settings → Build & deployment，确认使用 Git 集成且构建命令为空；然后到该项目的 **Deployments**，对最新一次部署点 **Retry deployment**，让 Cloudflare 重新读取仓库配置。
-3. 环境变量（ADMIN_PASSWORD、JWT_SECRET）不受影响，仍可在 Dashboard 正常添加。
+解决（顺序很重要）：
+1. 确认仓库里已删除 `wrangler.toml` / `wrangler.jsonc`，提交到 GitHub。
+2. **触发一次全新的部署**——注意不是「Retry deployment」。Retry 只是把旧部署原样重跑，不会清除配置文件的 source-of-truth 锁定。任选其一：
+   - 向生产分支 push 一个新 commit（哪怕只改一个字），让 Git 集成自动创建新部署；
+   - 或项目 **Deployments** 页点 **Create deployment / 创建新部署**，选当前最新提交重新构建。
+3. 等新部署完成后**强制刷新** Settings 页面（Ctrl/Cmd + Shift + R），「绑定」区域的「+ 添加」应恢复可点。
+4. 添加 `DB`（D1）与可选 `KV`（变量名必须是 `DB` / `KV`），保存后再次创建一个新部署让绑定生效。
+5. 环境变量（ADMIN_PASSWORD、JWT_SECRET）不受影响，仍可正常添加，加密变量不回显明文属正常现象。
+
+> 官方文档原文：*"If you decide that you do not want to use a Wrangler configuration file for configuration, you can safely delete it and create a new deployment. Configuration values from your last deployment will still apply and you will be able to edit them from the dashboard."* —— 删除配置文件后必须 **create a new deployment**，Retry 不算。
 
 ## 已知限制
 
