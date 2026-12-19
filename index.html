@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title x-text="siteName ? siteName + ' · 书签库' : '书签库'">书签库</title>
+  <meta name="description" content="现代化全栈书签管理器" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'] },
+          colors: {
+            ink: { 50: '#F7F7F8', 100: '#E6E8F8', 500: '#3B49DF' }
+          }
+        }
+      }
+    };
+  </script>
+  <link rel="stylesheet" href="./assets/style.css" />
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+  <script defer src="./assets/app.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.9/dist/cdn.min.js"></script>
+</head>
+<body x-data="app()" x-init="init()" class="h-screen overflow-hidden bg-white font-sans text-[13px] text-gray-800 antialiased">
+
+  <!-- ============ 全局加载遮罩 ============ -->
+  <div x-show="booting" class="fixed inset-0 z-[100] flex items-center justify-center bg-white">
+    <div class="flex flex-col items-center gap-3">
+      <div class="h-7 w-7 animate-spin rounded-full border-2 border-gray-200 border-t-[#3B49DF]"></div>
+      <span class="text-xs text-gray-400">正在载入书签库…</span>
+    </div>
+  </div>
+
+  <!-- ============ 管理者登录弹窗 ============ -->
+  <template x-if="showLogin">
+    <div class="fixed inset-0 z-[90] flex items-center justify-center bg-black/30 backdrop-blur-sm" @click.self="showLogin=false">
+      <div class="w-full max-w-[380px] rounded-2xl border border-gray-200 bg-white p-7 shadow-xl" x-transition>
+        <div class="mb-5 flex items-center gap-3">
+          <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-[#E6E8F8] text-[#3B49DF]"><i data-lucide="shield-check" class="h-5 w-5"></i></div>
+          <div><h2 class="text-base font-semibold text-gray-900">管理员登录</h2><p class="text-xs text-gray-400">输入后台密码进入管理控制台</p></div>
+        </div>
+        <form @submit.prevent="doLogin()">
+          <label class="mb-1.5 block text-xs font-medium text-gray-600">密码</label>
+          <input x-model="loginPassword" type="password" autofocus placeholder="ADMIN_PASSWORD"
+            class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2.5 text-sm outline-none transition focus:border-[#3B49DF] focus:ring-2 focus:ring-[#3B49DF]/10" />
+          <p x-show="loginError" x-text="loginError" class="mt-2 text-xs text-red-600"></p>
+          <div class="mt-5 flex justify-end gap-2">
+            <button type="button" @click="showLogin=false" class="rounded-lg px-4 py-2 text-sm text-gray-500 hover:bg-gray-100">取消</button>
+            <button type="submit" :disabled="loginBusy" class="rounded-lg bg-[#3B49DF] px-4 py-2 text-sm font-medium text-white hover:bg-[#2f3bc4] disabled:opacity-50" x-text="loginBusy?'验证中…':'登录'">登录</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </template>
+
+  <!-- ============ 主布局 ============ -->
+  <div class="flex h-full w-full">
+
+    <!-- ---------- 左侧边栏 ---------- -->
+    <aside :class="sidebarOpen ? 'translate-x-0' : '-translate-x-full'" class="fixed inset-y-0 left-0 z-50 flex w-[240px] shrink-0 flex-col border-r border-[#EAEAEA] bg-[#F7F7F8] transition-transform duration-200 md:static md:translate-x-0">
+      <!-- 顶部品牌 -->
+      <div class="flex h-14 shrink-0 items-center gap-2.5 px-4">
+        <div class="flex h-8 w-8 items-center justify-center rounded-lg bg-[#3B49DF] text-white"><i data-lucide="bookmark" class="h-4 w-4"></i></div>
+        <div class="min-w-0 flex-1">
+          <div class="truncate text-[13px] font-semibold text-gray-900" x-text="siteName || '书签库'">书签库</div>
+          <div class="text-[10px] text-gray-400">Bookmark Hub</div>
+        </div>
+        <button class="rounded-md p-1 text-gray-400 hover:bg-gray-200 md:hidden" @click="sidebarOpen=false"><i data-lucide="x" class="h-4 w-4"></i></button>
+      </div>
+
+      <div class="flex-1 overflow-y-auto px-3 pb-2 sidebar-scroll">
+        <!-- 快捷视图 -->
+        <nav class="mt-1 space-y-0.5">
+          <template x-for="v in quickViews" :key="v.key">
+            <button @click="selectView(v.key)" :class="view===v.key ? 'bg-[#E6E8F8] text-[#3B49DF]' : 'text-gray-600 hover:bg-gray-200/60'"
+              class="group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-[7px] text-left transition">
+              <i :data-lucide="v.icon" class="h-[15px] w-[15px] shrink-0"></i>
+              <span class="flex-1 truncate text-[12.5px] font-medium" x-text="v.label"></span>
+              <span class="font-mono text-[10px] text-gray-400" x-text="counts[v.key] || 0"></span>
+            </button>
+          </template>
+        </nav>
+
+        <div class="my-4 h-px bg-[#EAEAEA]"></div>
+
+        <!-- 文件夹树 -->
+        <div class="mb-1.5 flex items-center justify-between px-2.5">
+          <span class="text-[10px] font-semibold uppercase tracking-wider text-gray-400">文件夹</span>
+          <button x-show="isAdmin" @click="openFolderDialog()" class="rounded p-0.5 text-gray-400 hover:bg-gray-200 hover:text-gray-700" title="新建文件夹"><i data-lucide="plus" class="h-3.5 w-3.5"></i></button>
+        </div>
+        <nav class="space-y-0.5">
+          <template x-for="f in flatFolders" :key="'f'+f.id">
+            <button @click="selectFolder(f.id)" :class="view==='folder' && folderId===f.id ? 'bg-[#E6E8F8] text-[#3B49DF]' : 'text-gray-600 hover:bg-gray-200/60'"
+              class="group flex w-full items-center gap-2 rounded-lg py-[7px] pr-2.5 text-left transition" :style="'padding-left:'+(10+f.depth*14)+'px'">
+              <i :data-lucide="f.icon || 'folder'" class="h-[15px] w-[15px] shrink-0"></i>
+              <span class="flex-1 truncate text-[12.5px] font-medium" x-text="f.name"></span>
+              <i x-show="f.locked" data-lucide="lock" class="h-3 w-3 shrink-0 text-gray-400"></i>
+              <span class="font-mono text-[10px] text-gray-400" x-text="f.count || ''"></span>
+            </button>
+          </template>
+          <button x-show="flatFolders.length===0" @click="openFolderDialog()" class="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-gray-300 py-2 text-[11px] text-gray-400 hover:border-[#3B49DF] hover:text-[#3B49DF]">
+            <i data-lucide="folder-plus" class="h-3.5 w-3.5"></i> 新建文件夹
+          </button>
+        </nav>
+
+        <div class="my-4 h-px bg-[#EAEAEA]"></div>
+
+        <!-- 标签 -->
+        <div class="mb-1.5 flex items-center justify-between px-2.5">
+          <span class="text-[10px] font-semibold uppercase tracking-wider text-gray-400">标签</span>
+          <button x-show="isAdmin" @click="openTagDialog()" class="rounded p-0.5 text-gray-400 hover:bg-gray-200 hover:text-gray-700" title="新建标签"><i data-lucide="plus" class="h-3.5 w-3.5"></i></button>
+        </div>
+        <nav class="space-y-0.5">
+          <template x-for="t in tags" :key="'t'+t.id">
+            <button @click="selectTag(t.id)" :class="view==='tag' && tagId===t.id ? 'bg-[#E6E8F8] text-[#3B49DF]' : 'text-gray-600 hover:bg-gray-200/60'"
+              class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-[7px] text-left transition">
+              <span class="h-2 w-2 shrink-0 rounded-full" :style="'background:'+(t.color||'#3B49DF')"></span>
+              <span class="flex-1 truncate text-[12.5px] font-medium" x-text="'# '+t.name"></span>
+              <span class="font-mono text-[10px] text-gray-400" x-text="tagCount(t.id)"></span>
+            </button>
+          </template>
+        </nav>
+      </div>
+
+      <!-- 底部固定区 -->
+      <div class="shrink-0 border-t border-[#EAEAEA] px-3 py-2">
+        <nav class="space-y-0.5">
+          <button @click="selectView('archive')" :class="view==='archive' ? 'bg-[#E6E8F8] text-[#3B49DF]' : 'text-gray-600 hover:bg-gray-200/60'"
+            class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-[7px] transition"><i data-lucide="archive" class="h-[15px] w-[15px]"></i><span class="flex-1 text-left text-[12.5px] font-medium">归档</span><span class="font-mono text-[10px] text-gray-400" x-text="counts.archive||0"></span></button>
+          <button @click="selectView('trash')" :class="view==='trash' ? 'bg-[#E6E8F8] text-[#3B49DF]' : 'text-gray-600 hover:bg-gray-200/60'"
+            class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-[7px] transition"><i data-lucide="trash-2" class="h-[15px] w-[15px]"></i><span class="flex-1 text-left text-[12.5px] font-medium">回收站</span><span class="font-mono text-[10px] text-gray-400" x-text="counts.trash||0"></span></button>
+        </nav>
+        <!-- 站长卡片 -->
+        <div class="mt-2 rounded-xl border border-[#EAEAEA] bg-white p-2.5">
+          <div class="flex items-center gap-2">
+            <div class="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#E6E8F8] text-[11px] font-semibold text-[#3B49DF]">
+              <img x-show="avatar" :src="avatar" class="h-full w-full object-cover" alt="" />
+              <span x-show="!avatar" x-text="(ownerName||'站').slice(0,1)">站</span>
+            </div>
+            <div class="min-w-0 flex-1">
+              <div class="truncate text-[12px] font-semibold text-gray-800" x-text="ownerName||'站长'">站长</div>
+              <div class="mt-0.5 inline-flex rounded bg-gray-100 px-1.5 py-0.5 text-[9px] font-medium text-gray-500" x-text="isAdmin?'管理员':'访客'">访客</div>
+            </div>
+            <button @click="isAdmin ? openSettings() : (showLogin=true)" class="rounded-lg p-1.5 text-gray-400 transition hover:bg-[#E6E8F8] hover:text-[#3B49DF]" title="管理后台">
+              <i data-lucide="settings-2" class="h-4 w-4"></i>
+            </button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 移动端遮罩 -->
+    <div x-show="sidebarOpen" @click="sidebarOpen=false" class="fixed inset-0 z-40 bg-black/20 md:hidden"></div>
+
+    <!-- ---------- 右侧主内容 ---------- -->
+    <main class="relative flex min-w-0 flex-1 flex-col bg-white">
+      <!-- 顶部吸顶工具栏 -->
+      <header class="sticky top-0 z-30 flex h-14 shrink-0 items-center gap-3 border-b border-[#EAEAEA] bg-white/95 px-4 backdrop-blur">
+        <button class="rounded-md p-1.5 text-gray-500 hover:bg-gray-100 md:hidden" @click="sidebarOpen=true"><i data-lucide="menu" class="h-5 w-5"></i></button>
+        <div class="flex min-w-0 items-center gap-1.5 text-gray-500">
+          <i data-lucide="bookmark" class="h-4 w-4 shrink-0 text-gray-400"></i>
+          <span class="truncate text-[13px] font-semibold text-gray-900" x-text="currentTitle">全部书签</span>
+          <span class="shrink-0 font-mono text-[11px] text-gray-400" x-text="'('+visibleList.length+')'"></span>
+        </div>
+
+        <!-- 居中搜索框 -->
+        <div class="mx-auto flex max-w-[420px] flex-1 items-center gap-2 rounded-lg border border-gray-200 bg-gray-50/70 px-2.5 py-1.5 transition focus-within:border-[#3B49DF] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#3B49DF]/10">
+          <i data-lucide="search" class="h-3.5 w-3.5 shrink-0 text-gray-400"></i>
+          <input x-ref="search" x-model="query" @input="onSearch()" placeholder="搜索书签、标签、域名…" class="min-w-0 flex-1 bg-transparent text-[12.5px] outline-none placeholder:text-gray-400" />
+          <kbd class="hidden shrink-0 rounded border border-gray-200 bg-white px-1.5 py-0.5 font-mono text-[9px] text-gray-400 sm:block">⌘K</kbd>
+        </div>
+
+        <div class="flex shrink-0 items-center gap-1">
+          <!-- 视图切换 -->
+          <div class="hidden items-center rounded-lg border border-gray-200 p-0.5 sm:flex">
+            <button @click="viewMode='list'" :class="viewMode==='list' ? 'bg-gray-100 text-gray-800' : 'text-gray-400 hover:text-gray-700'" class="rounded-md p-1.5" title="列表视图"><i data-lucide="list" class="h-3.5 w-3.5"></i></button>
+            <button @click="viewMode='grid'" :class="viewMode==='grid' ? 'bg-gray-100 text-gray-800' : 'text-gray-400 hover:text-gray-700'" class="rounded-md p-1.5" title="卡片视图"><i data-lucide="layout-grid" class="h-3.5 w-3.5"></i></button>
+          </div>
+          <!-- 排序 -->
+          <select x-model="sortBy" class="hidden rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-[11px] text-gray-600 outline-none lg:block">
+            <option value="created">最近添加</option>
+            <option value="title">标题 A–Z</option>
+            <option value="domain">域名</option>
+          </select>
+          <button x-show="isAdmin" @click="openBookmarkDialog()" class="ml-1 flex items-center gap-1.5 rounded-lg bg-[#3B49DF] px-3 py-1.5 text-[12px] font-medium text-white shadow-sm transition hover:bg-[#2f3bc4]">
+            <i data-lucide="plus" class="h-3.5 w-3.5"></i><span class="hidden sm:inline">添加书签</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- 内容滚动区 -->
+      <div class="relative flex-1 overflow-y-auto sidebar-scroll">
+        <!-- 解锁屏 -->
+        <template x-if="lockedTarget">
+          <div class="flex h-full min-h-[420px] items-center justify-center p-6">
+            <div class="unlock-card w-full max-w-[360px] rounded-2xl border border-white/60 bg-white/70 p-7 text-center shadow-[0_8px_40px_rgba(59,73,223,0.08)] backdrop-blur-xl">
+              <div class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#E6E8F8] text-[#3B49DF]"><i data-lucide="lock-keyhole" class="h-6 w-6"></i></div>
+              <h2 class="text-base font-semibold text-gray-900">此内容受保护</h2>
+              <p class="mt-1.5 text-xs leading-relaxed text-gray-500"><span x-text="lockedTarget.name"></span> 需要密码才能查看，请输入访客解锁密码。</p>
+              <form @submit.prevent="doUnlock()" class="mt-5">
+                <input x-model="unlockPassword" type="password" autofocus placeholder="输入解锁密码" class="w-full rounded-lg border border-gray-200 bg-white/90 px-3 py-2.5 text-center text-sm outline-none transition focus:border-[#3B49DF] focus:ring-2 focus:ring-[#3B49DF]/10" />
+                <p x-show="unlockError" x-text="unlockError" class="mt-2 text-xs text-red-600"></p>
+                <button type="submit" :disabled="unlockBusy" class="mt-4 w-full rounded-lg bg-[#3B49DF] py-2.5 text-sm font-medium text-white transition hover:bg-[#2f3bc4] disabled:opacity-50" x-text="unlockBusy?'校验中…':'解锁查看'">解锁查看</button>
+              </form>
+              <button @click="lockedTarget=null" class="mt-3 text-xs text-gray-400 hover:text-gray-600">返回</button>
+            </div>
+          </div>
+        </template>
+
+        <!-- 空状态 -->
+        <template x-if="!lockedTarget && visibleList.length===0">
+          <div class="flex h-full min-h-[420px] flex-col items-center justify-center text-center">
+            <div class="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-gray-50 text-gray-300"><i data-lucide="bookmark-x" class="h-7 w-7"></i></div>
+            <p class="text-sm font-medium text-gray-500" x-text="query?'没有匹配的书签':'这里还没有书签'"></p>
+            <p class="mt-1 text-xs text-gray-400" x-text="query?'换个关键词试试':'点击右上角「添加书签」开始收藏'"></p>
+          </div>
+        </template>
+
+        <!-- 书签分组列表 -->
+        <template x-if="!lockedTarget && visibleList.length>0">
+          <div class="mx-auto max-w-[980px] px-6 py-5">
+            <template x-for="group in groups" :key="group.key">
+              <section x-show="group.items.length" class="mb-7">
+                <div class="mb-2 flex items-center gap-2">
+                  <h3 class="text-[11px] font-semibold uppercase tracking-wider text-gray-400" x-text="group.label"></h3>
+                  <span class="font-mono text-[10px] text-gray-300" x-text="group.items.length"></span>
+                  <div class="h-px flex-1 bg-[#F0F0F0]"></div>
+                </div>
+
+                <!-- 列表视图 -->
+                <template x-if="viewMode==='list'">
+                  <div class="overflow-hidden rounded-xl border border-[#EAEAEA]">
+                    <template x-for="(b,idx) in group.items" :key="b.id">
+                      <div :class="selected.includes(b.id) ? 'bg-[#E6E8F8]/40' : ''" class="group flex items-center gap-3 border-b border-[#F2F2F2] px-3 py-2.5 last:border-0 transition hover:bg-gray-50/80">
+                        <input x-show="isAdmin" type="checkbox" :checked="selected.includes(b.id)" @change="toggleSelect(b.id)" class="h-3.5 w-3.5 shrink-0 cursor-pointer rounded border-gray-300 accent-[#3B49DF]" />
+                        <img :src="favicon(b)" @error="onFaviconError($event,b)" class="h-7 w-7 shrink-0 rounded-md bg-gray-50 object-contain" alt="" />
+                        <div class="min-w-0 flex-1">
+                          <div class="flex items-center gap-1.5">
+                            <a :href="b.url" target="_blank" rel="noopener" class="truncate text-[12.5px] font-medium text-gray-800 hover:text-[#3B49DF]" x-text="b.title"></a>
+                            <i x-show="b.pinned" data-lucide="pin" class="h-3 w-3 shrink-0 text-[#3B49DF]"></i>
+                            <i x-show="b.starred" data-lucide="star" class="h-3 w-3 shrink-0 fill-amber-400 text-amber-400"></i>
+                            <span x-show="permOf(b)==='admin_only'" class="shrink-0 rounded bg-gray-100 px-1.5 py-0.5 text-[9px] font-medium text-gray-500">仅管理员</span>
+                            <span x-show="permOf(b)==='global_password' || permOf(b)==='independent'" class="shrink-0 rounded bg-amber-50 px-1.5 py-0.5 text-[9px] font-medium text-amber-700">密码</span>
+                          </div>
+                          <div class="mt-0.5 flex items-center gap-2 text-[10.5px] text-gray-400">
+                            <span class="truncate" x-text="b.domain"></span>
+                            <template x-for="tid in (b.tag_ids||[])" :key="tid"><span class="rounded px-1.5 py-px" :style="'background:'+hexA(tagColor(tid),0.1)+';color:'+tagColor(tid)" x-text="'#'+tagName(tid)"></span></template>
+                          </div>
+                        </div>
+                        <span class="shrink-0 font-mono text-[10px] text-gray-300" x-text="relativeTime(b.created_at)"></span>
+                        <div x-show="isAdmin" class="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+                          <button @click="toggleStar(b)" class="rounded p-1.5 text-gray-400 hover:bg-gray-100 hover:text-amber-500" title="星标"><i data-lucide="star" class="h-3.5 w-3.5" :class="b.starred?'fill-amber-400 text-amber-400':''"></i></button>
+                          <button @click="openBookmarkDialog(b)" class="rounded p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700" title="编辑"><i data-lucide="pencil" class="h-3.5 w-3.5"></i></button>
+                          <button @click="removeBookmark(b)" class="rounded p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-500" title="删除"><i data-lucide="trash-2" class="h-3.5 w-3.5"></i></button>
+                        </div>
+                      </div>
+                    </template>
+                  </div>
+                </template>
+
+                <!-- 卡片视图 -->
+                <template x-if="viewMode==='grid'">
+                  <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    <template x-for="b in group.items" :key="b.id">
+                      <div class="group relative rounded-xl border border-[#EAEAEA] bg-white p-3.5 transition hover:border-gray-300 hover:shadow-sm">
+                        <div class="flex items-start gap-2.5">
+                          <img :src="favicon(b)" @error="onFaviconError($event,b)" class="h-8 w-8 shrink-0 rounded-lg bg-gray-50 object-contain" alt="" />
+                          <div class="min-w-0 flex-1">
+                            <a :href="b.url" target="_blank" rel="noopener" class="line-clamp-1 text-[12.5px] font-semibold text-gray-800 hover:text-[#3B49DF]" x-text="b.title"></a>
+                            <div class="mt-0.5 truncate text-[10.5px] text-gray-400" x-text="b.domain"></div>
+                          </div>
+                          <i x-show="b.starred" data-lucide="star" class="h-3.5 w-3.5 shrink-0 fill-amber-400 text-amber-400"></i>
+                        </div>
+                        <p class="mt-2.5 line-clamp-2 text-[11px] leading-relaxed text-gray-500" x-text="b.description||'暂无描述'"></p>
+                        <div class="mt-3 flex flex-wrap items-center gap-1">
+                          <template x-for="tid in (b.tag_ids||[])" :key="tid"><span class="rounded px-1.5 py-0.5 text-[9.5px] font-medium" :style="'background:'+hexA(tagColor(tid),0.1)+';color:'+tagColor(tid)" x-text="'#'+tagName(tid)"></span></template>
+                        </div>
+                        <div x-show="isAdmin" class="mt-3 flex gap-1 border-t border-[#F2F2F2] pt-2 opacity-0 transition group-hover:opacity-100">
+                          <button @click="openBookmarkDialog(b)" class="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700"><i data-lucide="pencil" class="h-3 w-3"></i></button>
+                          <button @click="removeBookmark(b)" class="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-500"><i data-lucide="trash-2" class="h-3 w-3"></i></button>
+                        </div>
+                      </div>
+                    </template>
+                  </div>
+                </template>
+              </section>
+            </template>
+          </div>
+        </template>
+      </div>
+    </main>
+  </div>
+
+  <!-- ============ 批量操作悬浮栏 ============ -->
+  <template x-if="selected.length>0">
+    <div class="fixed bottom-6 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-xl border border-gray-200 bg-white px-4 py-2.5 shadow-xl" x-transition>
+      <span class="text-xs font-medium text-gray-700">已选 <span class="font-mono text-[#3B49DF]" x-text="selected.length"></span> 项</span>
+      <div class="h-5 w-px bg-gray-200"></div>
+      <button @click="bulkAction('permission')" class="rounded-lg px-2.5 py-1.5 text-xs text-gray-600 hover:bg-gray-100">改权限</button>
+      <button @click="bulkAction('move')" class="rounded-lg px-2.5 py-1.5 text-xs text-gray-600 hover:bg-gray-100">移动</button>
+      <button @click="bulkAction('archive')" class="rounded-lg px-2.5 py-1.5 text-xs text-gray-600 hover:bg-gray-100">归档</button>
+      <button @click="bulkAction('delete')" class="rounded-lg px-2.5 py-1.5 text-xs text-red-600 hover:bg-red-50">删除</button>
+      <button @click="selected=[]" class="rounded-lg p-1 text-gray-400 hover:bg-gray-100"><i data-lucide="x" class="h-3.5 w-3.5"></i></button>
+    </div>
+  </template>
+
+  <!-- ============ 书签编辑弹窗 ============ -->
+  <template x-if="bookmarkDialog">
+    <div class="fixed inset-0 z-[80] flex items-center justify-center bg-black/30 p-4 backdrop-blur-sm" @click.self="bookmarkDialog=false">
+      <div class="max-h-[90vh] w-full max-w-[520px] overflow-y-auto rounded-2xl border border-gray-200 bg-white p-6 shadow-xl">
+        <h2 class="mb-5 text-base font-semibold text-gray-900" x-text="editingId?'编辑书签':'添加书签'"></h2>
+        <form @submit.prevent="saveBookmark()" class="space-y-4">
+          <div><label class="mb-1.5 block text-xs font-medium text-gray-600">标题</label><input x-model="form.title" class="field" placeholder="书签标题" /></div>
+          <div><label class="mb-1.5 block text-xs font-medium text-gray-600">URL</label><input x-model="form.url" type="url" class="field" placeholder="https://example.com" /></div>
+          <div><label class="mb-1.5 block text-xs font-medium text-gray-600">描述</label><textarea x-model="form.description" rows="2" class="field resize-none" placeholder="简短描述"></textarea></div>
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="mb-1.5 block text-xs font-medium text-gray-600">文件夹</label><select x-model="form.folder_id" class="field"><option value="">未分类</option><template x-for="f in flatFolders" :key="f.id"><option :value="f.id" x-text="f.name"></option></template></select></div>
+            <div><label class="mb-1.5 block text-xs font-medium text-gray-600">Favicon URL</label><input x-model="form.favicon" class="field" placeholder="留空自动获取" /></div>
+          </div>
+          <div><label class="mb-1.5 block text-xs font-medium text-gray-600">标签</label><div class="flex flex-wrap gap-1.5"><template x-for="t in tags" :key="t.id"><button type="button" @click="toggleFormTag(t.id)" :class="form.tag_ids.includes(t.id)?'border-[#3B49DF] bg-[#E6E8F8] text-[#3B49DF]':'border-gray-200 text-gray-500'" class="rounded-full border px-2.5 py-1 text-[11px] font-medium transition" x-text="'#'+t.name"></button></template></div></div>
+          <div class="flex gap-4"><label class="flex items-center gap-2 text-xs text-gray-600"><input type="checkbox" x-model="form.starred" class="accent-[#3B49DF]" /> 星标</label><label class="flex items-center gap-2 text-xs text-gray-600"><input type="checkbox" x-model="form.pinned" class="accent-[#3B49DF]" /> 置顶</label></div>
+          <p x-show="formError" x-text="formError" class="text-xs text-red-600"></p>
+          <div class="flex justify-end gap-2 pt-2"><button type="button" @click="bookmarkDialog=false" class="rounded-lg px-4 py-2 text-sm text-gray-500 hover:bg-gray-100">取消</button><button type="submit" class="rounded-lg bg-[#3B49DF] px-4 py-2 text-sm font-medium text-white hover:bg-[#2f3bc4]">保存</button></div>
+        </form>
+      </div>
+    </div>
+  </template>
+
+  <!-- ============ 文件夹 / 标签 简易弹窗 ============ -->
+  <template x-if="simpleDialog">
+    <div class="fixed inset-0 z-[80] flex items-center justify-center bg-black/30 p-4 backdrop-blur-sm" @click.self="simpleDialog=false">
+      <div class="w-full max-w-[380px] rounded-2xl border border-gray-200 bg-white p-6 shadow-xl">
+        <h2 class="mb-4 text-base font-semibold text-gray-900" x-text="simpleDialog==='folder'?'新建文件夹':'新建标签'"></h2>
+        <form @submit.prevent="saveSimple()" class="space-y-4">
+          <div><label class="mb-1.5 block text-xs font-medium text-gray-600">名称</label><input x-model="simpleName" class="field" placeholder="输入名称" /></div>
+          <template x-if="simpleDialog==='folder'">
+            <div><label class="mb-1.5 block text-xs font-medium text-gray-600">上级文件夹</label><select x-model="simpleParent" class="field"><option value="">无（顶级）</option><template x-for="f in flatFolders" :key="f.id"><option :value="f.id" x-text="f.name"></option></template></select></div>
+          </template>
+          <template x-if="simpleDialog==='tag'">
+            <div><label class="mb-1.5 block text-xs font-medium text-gray-600">颜色</label><input x-model="simpleColor" type="color" class="h-10 w-full cursor-pointer rounded-lg border border-gray-200" /></div>
+          </template>
+          <div class="flex justify-end gap-2"><button type="button" @click="simpleDialog=false" class="rounded-lg px-4 py-2 text-sm text-gray-500 hover:bg-gray-100">取消</button><button type="submit" class="rounded-lg bg-[#3B49DF] px-4 py-2 text-sm font-medium text-white">创建</button></div>
+        </form>
+      </div>
+    </div>
+  </template>
+
+  <!-- ============ 设置中心（全屏双栏） ============ -->
+  <template x-if="settingsOpen">
+    <div class="fixed inset-0 z-[70] flex flex-col bg-white">
+      <div class="flex h-14 shrink-0 items-center gap-3 border-b border-[#EAEAEA] px-5">
+        <button @click="settingsOpen=false" class="rounded-lg p-1.5 text-gray-500 hover:bg-gray-100"><i data-lucide="arrow-left" class="h-4 w-4"></i></button>
+        <div class="flex items-center gap-2"><i data-lucide="settings-2" class="h-4 w-4 text-gray-400"></i><span class="text-sm font-semibold text-gray-900">设置中心</span></div>
+        <div class="flex-1"></div>
+        <button @click="logout()" class="rounded-lg px-3 py-1.5 text-xs text-gray-500 hover:bg-gray-100">退出登录</button>
+      </div>
+      <div class="flex min-h-0 flex-1">
+        <!-- 子导航 -->
+        <aside class="w-[220px] shrink-0 overflow-y-auto border-r border-[#EAEAEA] bg-[#F7F7F8] px-3 py-5 sidebar-scroll">
+          <template x-for="s in settingsNav" :key="s.key">
+            <button @click="settingsTab=s.key" :class="settingsTab===s.key?'bg-[#E6E8F8] text-[#3B49DF]':'text-gray-600 hover:bg-gray-200/60'" class="mb-0.5 flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition">
+              <i :data-lucide="s.icon" class="h-4 w-4 shrink-0"></i><span class="text-[12.5px] font-medium" x-text="s.label"></span>
+            </button>
+          </template>
+        </aside>
+
+        <!-- 设置卡片流 -->
+        <div class="flex-1 overflow-y-auto sidebar-scroll">
+          <div class="mx-auto max-w-[880px] px-8 py-8">
+
+            <!-- 访客与权限 -->
+            <template x-if="settingsTab==='access'">
+              <div class="space-y-5">
+                <div><h1 class="text-xl font-semibold text-gray-900">访客与分级权限</h1><p class="mt-1 text-xs text-gray-500">控制哪些内容对访客可见，服务端强制隔离未授权数据。</p></div>
+                <div class="card">
+                  <h2 class="card-title">全站访问模式</h2>
+                  <div class="mt-3 grid grid-cols-3 gap-2">
+                    <template x-for="m in [{k:'public',t:'完全公开',d:'所有人可见'},{k:'hybrid',t:'混合权限',d:'按矩阵控制'},{k:'private',t:'纯私人',d:'仅管理员可见'}]" :key="m.k">
+                      <button @click="settingsForm.access_mode=m.k" :class="settingsForm.access_mode===m.k?'border-[#3B49DF] bg-[#E6E8F8]/50 ring-1 ring-[#3B49DF]':'border-gray-200 hover:border-gray-300'" class="rounded-xl border p-3 text-left transition">
+                        <div class="text-[12.5px] font-medium text-gray-800" x-text="m.t"></div><div class="mt-0.5 text-[10px] text-gray-400" x-text="m.d"></div>
+                      </button>
+                    </template>
+                  </div>
+                  <div class="mt-4 border-t border-[#F0F0F0] pt-4">
+                    <label class="mb-1.5 block text-xs font-medium text-gray-600">全局访客密码（用于「全局密码」权限项）</label>
+                    <input x-model="settingsForm.global_guest_password" type="password" placeholder="留空则不修改" class="field max-w-[320px]" />
+                  </div>
+                  <div class="mt-4 flex justify-end"><button @click="saveSettings()" class="btn-primary" x-text="settingsSaved?'✓ 已保存':'保存设置'">保存设置</button></div>
+                </div>
+
+                <div class="card">
+                  <h2 class="card-title">权限矩阵</h2>
+                  <p class="mt-1 text-[11px] text-gray-400">逐一设置文件夹与标签的可见性及解锁密码。</p>
+                  <div class="mt-4 overflow-hidden rounded-lg border border-[#EAEAEA]">
+                    <table class="w-full text-left text-[11.5px]">
+                      <thead class="bg-gray-50 text-gray-500"><tr><th class="px-3 py-2 font-medium">资源</th><th class="px-3 py-2 font-medium">类型</th><th class="px-3 py-2 font-medium">可见性</th><th class="px-3 py-2 font-medium">解锁密码</th><th class="px-3 py-2"></th></tr></thead>
+                      <tbody>
+                        <template x-for="row in permissionRows" :key="row.type+row.id">
+                          <tr class="border-t border-[#F2F2F2]">
+                            <td class="px-3 py-2 font-medium text-gray-700" x-text="row.name"></td>
+                            <td class="px-3 py-2 text-gray-400" x-text="row.type==='folder'?'文件夹':'标签'"></td>
+                            <td class="px-3 py-2"><select :value="row.visibility" @change="setPermField(row,'visibility',$event.target.value)" class="rounded-md border border-gray-200 px-2 py-1 text-[11px]"><option value="public">公开</option><option value="global_password">全局访客密码</option><option value="independent">独立密码</option><option value="admin_only">仅管理员</option></select></td>
+                            <td class="px-3 py-2"><input :value="row.password||''" @input="setPermField(row,'password',$event.target.value)" :disabled="row.visibility!=='independent'" type="text" placeholder="—" class="w-28 rounded-md border border-gray-200 px-2 py-1 text-[11px] disabled:bg-gray-50 disabled:text-gray-300" /></td>
+                            <td class="px-3 py-2"><button @click="savePermission(row)" class="rounded-md bg-[#3B49DF] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2f3bc4]">应用</button></td>
+                          </tr>
+                        </template>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </template>
+
+            <!-- WebDAV -->
+            <template x-if="settingsTab==='webdav'">
+              <div class="space-y-5">
+                <div><h1 class="text-xl font-semibold text-gray-900">WebDAV 备份与同步</h1><p class="mt-1 text-xs text-gray-500">密码经 AES-GCM 加密后存入 D1，密钥来自 JWT_SECRET。</p></div>
+                <div class="card">
+                  <h2 class="card-title">连接配置</h2>
+                  <div class="mt-4 grid grid-cols-2 gap-3">
+                    <div class="col-span-2"><label class="mb-1.5 block text-xs font-medium text-gray-600">WebDAV URL</label><input x-model="dav.url" class="field" placeholder="https://dav.example.com/remote.php/dav/files/user" /></div>
+                    <div><label class="mb-1.5 block text-xs font-medium text-gray-600">用户名</label><input x-model="dav.username" class="field" placeholder="用户名" /></div>
+                    <div><label class="mb-1.5 block text-xs font-medium text-gray-600">密码</label><input x-model="dav.password" type="password" class="field" :placeholder="dav.has_password?'已保存（留空不修改）':'密码'" /></div>
+                    <div class="col-span-2"><label class="mb-1.5 block text-xs font-medium text-gray-600">备份路径</label><input x-model="dav.backup_path" class="field" placeholder="bookmarks" /></div>
+                  </div>
+                  <div class="mt-4 flex flex-wrap items-center gap-2">
+                    <button @click="davTest()" :disabled="davBusy" class="btn-secondary" x-text="davBusy?'测试中…':'测试连接'">测试连接</button>
+                    <button @click="davSave()" :disabled="davBusy" class="btn-secondary">保存配置</button>
+                    <button @click="davBackup()" :disabled="davBusy" class="btn-primary">立即备份</button>
+                    <span x-show="davLatency" class="ml-auto rounded-full bg-green-50 px-2.5 py-1 text-[11px] font-medium text-green-700" x-text="'延迟 '+davLatency+' ms'"></span>
+                  </div>
+                  <p x-show="davMsg" x-text="davMsg" class="mt-3 text-[11px]" :class="davMsgOk?'text-green-600':'text-red-600'"></p>
+                </div>
+                <div class="card">
+                  <div class="flex items-center justify-between"><h2 class="card-title">远程备份列表</h2><button @click="davList()" class="text-[11px] font-medium text-[#3B49DF] hover:underline">刷新</button></div>
+                  <div class="mt-3 space-y-1.5">
+                    <template x-if="davFiles.length===0"><p class="py-4 text-center text-[11px] text-gray-400">暂无备份文件</p></template>
+                    <template x-for="f in davFiles" :key="f.name">
+                      <div class="flex items-center gap-2 rounded-lg border border-[#EAEAEA] px-3 py-2">
+                        <i data-lucide="file-json" class="h-4 w-4 text-gray-400"></i><span class="flex-1 truncate font-mono text-[11px] text-gray-600" x-text="f.name"></span>
+                        <button @click="davRestore(f.name)" class="rounded-md px-2 py-1 text-[11px] font-medium text-[#3B49DF] hover:bg-[#E6E8F8]">恢复</button>
+                      </div>
+                    </template>
+                  </div>
+                </div>
+              </div>
+            </template>
+
+            <!-- 批量治理 -->
+            <template x-if="settingsTab==='bulk'">
+              <div class="space-y-5">
+                <div><h1 class="text-xl font-semibold text-gray-900">书签批量治理</h1><p class="mt-1 text-xs text-gray-500">多选书签进行批量操作，支持浏览器书签导入导出。</p></div>
+                <div class="card">
+                  <div class="flex items-center justify-between"><h2 class="card-title">全部书签</h2><span class="text-[11px] text-gray-400" x-text="allBookmarks.length+' 条'"></span></div>
+                  <div class="mt-3 max-h-[360px] overflow-y-auto rounded-lg border border-[#EAEAEA]">
+                    <table class="w-full text-left text-[11.5px]">
+                      <thead class="sticky top-0 bg-gray-50 text-gray-500"><tr><th class="w-10 px-3 py-2"><input type="checkbox" @change="toggleSelectAll($event)" class="accent-[#3B49DF]" /></th><th class="px-3 py-2 font-medium">标题</th><th class="px-3 py-2 font-medium">域名</th><th class="px-3 py-2 font-medium">文件夹</th></tr></thead>
+                      <tbody>
+                        <template x-for="b in allBookmarks" :key="b.id">
+                          <tr class="border-t border-[#F2F2F2] hover:bg-gray-50"><td class="px-3 py-2"><input type="checkbox" :checked="selected.includes(b.id)" @change="toggleSelect(b.id)" class="accent-[#3B49DF]" /></td><td class="px-3 py-2 font-medium text-gray-700" x-text="b.title"></td><td class="px-3 py-2 text-gray-400" x-text="b.domain"></td><td class="px-3 py-2 text-gray-400" x-text="folderName(b.folder_id)"></td></tr>
+                        </template>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+                <div class="card">
+                  <h2 class="card-title">导入与导出</h2>
+                  <div class="mt-3 grid grid-cols-2 gap-3">
+                    <div class="rounded-xl border border-dashed border-gray-300 p-4 text-center"><i data-lucide="upload" class="mx-auto mb-2 h-5 w-5 text-gray-400"></i><p class="mb-2 text-[11px] text-gray-500">导入 bookmarks.html / JSON</p><input type="file" accept=".html,.json" @change="onImportFile($event)" class="mx-auto block w-full max-w-[220px] text-[10px] text-gray-400" /></div>
+                    <div class="rounded-xl border border-dashed border-gray-300 p-4 text-center"><i data-lucide="download" class="mx-auto mb-2 h-5 w-5 text-gray-400"></i><p class="mb-2 text-[11px] text-gray-500">导出完整 JSON 快照</p><button @click="exportData()" class="rounded-lg border border-gray-200 px-3 py-1.5 text-[11px] font-medium text-gray-600 hover:bg-gray-50">导出备份</button></div>
+                  </div>
+                  <p x-show="importMsg" x-text="importMsg" class="mt-3 text-[11px] text-gray-500"></p>
+                </div>
+              </div>
+            </template>
+
+            <!-- 站点设置 -->
+            <template x-if="settingsTab==='site'">
+              <div class="space-y-5">
+                <div><h1 class="text-xl font-semibold text-gray-900">站长与站点设置</h1><p class="mt-1 text-xs text-gray-500">自定义站点品牌信息。</p></div>
+                <div class="card">
+                  <h2 class="card-title">基本信息</h2>
+                  <div class="mt-4 space-y-3">
+                    <div><label class="mb-1.5 block text-xs font-medium text-gray-600">站点名称</label><input x-model="settingsForm.site_name" class="field max-w-[380px]" /></div>
+                    <div><label class="mb-1.5 block text-xs font-medium text-gray-600">站长昵称</label><input x-model="settingsForm.owner_name" class="field max-w-[380px]" /></div>
+                    <div><label class="mb-1.5 block text-xs font-medium text-gray-600">头像 URL</label><input x-model="settingsForm.owner_avatar" class="field max-w-[380px]" placeholder="https://..." /></div>
+                  </div>
+                  <div class="mt-5 flex items-center gap-2"><button @click="saveSettings()" class="btn-primary" x-text="settingsSaved?'✓ 已保存':'保存设置'">保存设置</button><button @click="previewGuest()" class="btn-secondary">预览访客视角</button></div>
+                </div>
+              </div>
+            </template>
+
+          </div>
+        </div>
+      </div>
+    </div>
+  </template>
+
+  <!-- ============ Toast ============ -->
+  <div x-show="toast" x-transition class="fixed bottom-6 right-6 z-[110] flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-xs font-medium text-gray-700 shadow-lg">
+    <i data-lucide="check-circle-2" class="h-4 w-4 text-green-500"></i><span x-text="toast"></span>
+  </div>
+
+</body>
+</html>

@@ -1,0 +1,650 @@
+/* Bookmark Hub · Alpine.js front-end controller */
+(function () {
+  'use strict';
+
+  var DEFAULT_FAVICON = 'data:image/svg+xml,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="%239CA3AF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>'
+  );
+
+  function app() {
+    return {
+      // ---------- 基础状态 ----------
+      booting: true,
+      siteName: '书签库',
+      ownerName: '站长',
+      avatar: '',
+      isAdmin: false,
+      sidebarOpen: false,
+      view: 'all',
+      folderId: null,
+      tagId: null,
+      query: '',
+      viewMode: 'list',
+      sortBy: 'created',
+      toast: '',
+
+      folders: [],
+      tags: [],
+      bookmarks: [],
+      permissions: [],
+      locked: {},
+      siteSettings: {},
+
+      quickViews: [
+        { key: 'all', label: '全部书签', icon: 'library' },
+        { key: 'recent', label: '最近添加', icon: 'clock-3' },
+        { key: 'star', label: '星标收藏', icon: 'star' },
+        { key: 'unfiled', label: '未分类', icon: 'inbox' }
+      ],
+
+      // ---------- 弹窗状态 ----------
+      showLogin: false,
+      loginPassword: '',
+      loginError: '',
+      loginBusy: false,
+
+      lockedTarget: null,
+      unlockPassword: '',
+      unlockError: '',
+      unlockBusy: false,
+
+      selected: [],
+      bookmarkDialog: false,
+      editingId: null,
+      form: { title: '', url: '', description: '', favicon: '', folder_id: '', tag_ids: [], starred: false, pinned: false },
+      formError: '',
+
+      simpleDialog: null,
+      simpleName: '',
+      simpleParent: '',
+      simpleColor: '#3B49DF',
+
+      // ---------- 设置中心 ----------
+      settingsOpen: false,
+      settingsTab: 'access',
+      settingsNav: [
+        { key: 'access', label: '访客与权限', icon: 'shield' },
+        { key: 'webdav', label: 'WebDAV 同步', icon: 'cloud' },
+        { key: 'bulk', label: '批量与导入', icon: 'layers-3' },
+        { key: 'site', label: '站点设置', icon: 'palette' }
+      ],
+      settingsForm: { site_name: '', owner_name: '', owner_avatar: '', access_mode: 'hybrid', global_guest_password: '' },
+      settingsSaved: false,
+      permissionRows: [],
+      allBookmarks: [],
+
+      dav: { url: '', username: '', password: '', backup_path: 'bookmarks', has_password: false },
+      davBusy: false,
+      davLatency: 0,
+      davMsg: '',
+      davMsgOk: true,
+      davFiles: [],
+      importMsg: '',
+
+      // ---------- 初始化 ----------
+      async init() {
+        var self = this;
+        var observer = new MutationObserver(function () {
+          if (document.querySelector('i[data-lucide]')) {
+            clearTimeout(self._iconTimer);
+            self._iconTimer = setTimeout(function () {
+              try { if (window.lucide) window.lucide.createIcons(); } catch (e) { /* noop */ }
+            }, 20);
+          }
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+
+        window.addEventListener('keydown', function (e) {
+          if ((e.metaKey || e.ctrlKey) && String(e.key).toLowerCase() === 'k') {
+            e.preventDefault();
+            if (self.$refs.search) self.$refs.search.focus();
+          }
+          if (e.key === 'Escape') {
+            self.showLogin = false; self.bookmarkDialog = false;
+            self.simpleDialog = null; self.lockedTarget = null;
+          }
+        });
+
+        try { await this.load(); }
+        catch (e) { this.toastMsg('数据加载失败：' + (e.message || '未知错误')); }
+        this.booting = false;
+        this.$nextTick(function () { self.refreshIcons(); });
+      },
+
+      refreshIcons() {
+        try { if (window.lucide) window.lucide.createIcons(); } catch (e) { /* noop */ }
+      },
+
+      toastMsg(msg) {
+        this.toast = msg;
+        clearTimeout(this._toastTimer);
+        var self = this;
+        this._toastTimer = setTimeout(function () { self.toast = ''; }, 2600);
+      },
+
+      // ---------- API ----------
+      async api(path, options) {
+        options = options || {};
+        var res;
+        try {
+          res = await fetch('/api' + path, {
+            method: options.method || 'GET',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: options.body ? JSON.stringify(options.body) : undefined
+          });
+        } catch (e) {
+          throw new Error('网络请求失败');
+        }
+        var data;
+        try { data = await res.json(); }
+        catch (e) { throw new Error('服务端响应异常'); }
+        if (!res.ok || data.ok === false) {
+          if (data.code === 'AUTH_REQUIRED') {
+            this.isAdmin = false;
+            this.settingsOpen = false;
+            this.showLogin = true;
+          }
+          throw new Error(data.error || '请求失败');
+        }
+        return data;
+      },
+
+      async load() {
+        try {
+          var me = await this.api('/auth/me');
+          this.isAdmin = !!me.me.admin;
+          this.siteName = (me.me.site && me.me.site.name) || this.siteName;
+          this.ownerName = (me.me.site && me.me.site.owner) || this.ownerName;
+          this.avatar = (me.me.site && me.me.site.avatar) || '';
+        } catch (e) { /* 未登录时保持默认 */ }
+        await this.loadData();
+      },
+
+      async loadData() {
+        var r = await this.api(this.isAdmin ? '/admin/all' : '/bootstrap');
+        this.applyData(r.data);
+      },
+
+      applyData(d) {
+        this.folders = d.folders || [];
+        this.tags = d.tags || [];
+        this.bookmarks = d.bookmarks || [];
+        this.permissions = d.permissions || [];
+        this.locked = d.locked || {};
+        this.siteSettings = d.settings || {};
+        var s = d.settings || {};
+        this.siteName = s.name || s.site_name || this.siteName;
+        this.ownerName = s.owner || s.owner_name || this.ownerName;
+        this.avatar = s.avatar || s.owner_avatar || '';
+        if (typeof document !== 'undefined') document.title = (this.siteName || '书签库') + ' · 书签库';
+
+        if (this.isAdmin) {
+          this.settingsForm = {
+            site_name: s.site_name || s.name || '',
+            owner_name: s.owner_name || s.owner || '',
+            owner_avatar: s.owner_avatar || s.avatar || '',
+            access_mode: s.access_mode || 'hybrid',
+            global_guest_password: ''
+          };
+          var pm = {};
+          for (var i = 0; i < this.permissions.length; i++) pm[this.permissions[i].target_type + ':' + this.permissions[i].target_id] = this.permissions[i];
+          var rows = [];
+          this.folders.forEach(function (f) {
+            rows.push({ type: 'folder', id: f.id, name: f.name, visibility: (pm['folder:' + f.id] || {}).visibility || 'public', password: '' });
+          });
+          this.tags.forEach(function (t) {
+            rows.push({ type: 'tag', id: t.id, name: '#' + t.name, visibility: (pm['tag:' + t.id] || {}).visibility || 'public', password: '' });
+          });
+          this.permissionRows = rows;
+          this.allBookmarks = this.bookmarks.slice();
+        }
+      },
+
+      // ---------- 计算属性 ----------
+      get counts() {
+        var c = { all: 0, recent: 0, star: 0, unfiled: 0, archive: 0, trash: 0 };
+        var self = this;
+        this.bookmarks.forEach(function (b) {
+          if (b.trashed) { c.trash++; return; }
+          if (b.archived) { c.archive++; return; }
+          c.all++;
+          if (self.daysAgo(b.created_at) <= 7) c.recent++;
+          if (b.starred) c.star++;
+          if (!b.folder_id) c.unfiled++;
+        });
+        return c;
+      },
+
+      get folderCounts() {
+        var m = {};
+        this.bookmarks.forEach(function (b) {
+          if (b.archived || b.trashed || !b.folder_id) return;
+          m[b.folder_id] = (m[b.folder_id] || 0) + 1;
+        });
+        return m;
+      },
+
+      get flatFolders() {
+        var out = [];
+        var counts = this.folderCounts;
+        var self = this;
+        var walk = function (parent, depth) {
+          self.folders.filter(function (f) { return (f.parent_id || null) === parent; })
+            .sort(function (a, b) { return (a.sort_order || 0) - (b.sort_order || 0); })
+            .forEach(function (f) {
+              out.push({ id: f.id, name: f.name, icon: f.icon, parent_id: f.parent_id, depth: depth, count: counts[f.id] || 0, locked: !!self.locked['folder:' + f.id] });
+              walk(f.id, depth + 1);
+            });
+        };
+        walk(null, 0);
+        return out;
+      },
+
+      get currentTitle() {
+        var fid = this.folderId, tid = this.tagId;
+        switch (this.view) {
+          case 'folder':
+            var f = this.folders.find(function (x) { return x.id === fid; });
+            return f ? f.name : '文件夹';
+          case 'tag':
+            var t = this.tags.find(function (x) { return x.id === tid; });
+            return t ? '#' + t.name : '标签';
+          case 'star': return '星标收藏';
+          case 'recent': return '最近添加';
+          case 'unfiled': return '未分类';
+          case 'archive': return '归档';
+          case 'trash': return '回收站';
+          default: return '全部书签';
+        }
+      },
+
+      get visibleList() {
+        var self = this;
+        var list = this.bookmarks.filter(function (b) {
+          var active = !b.archived && !b.trashed;
+          switch (self.view) {
+            case 'recent': return active && self.daysAgo(b.created_at) <= 7;
+            case 'star': return active && !!b.starred;
+            case 'unfiled': return active && !b.folder_id;
+            case 'folder': return active && self.folderIdsIn(self.folderId).indexOf(b.folder_id) >= 0;
+            case 'tag': return active && (b.tag_ids || []).indexOf(self.tagId) >= 0;
+            case 'archive': return !!b.archived && !b.trashed;
+            case 'trash': return !!b.trashed;
+            default: return active;
+          }
+        });
+        var q = String(this.query || '').trim().toLowerCase();
+        if (q) {
+          list = list.filter(function (b) {
+            return [b.title, b.url, b.description, b.domain].some(function (v) { return String(v || '').toLowerCase().indexOf(q) >= 0; });
+          });
+        }
+        return list.sort(function (a, b) {
+          if (self.sortBy === 'title') return String(a.title).localeCompare(String(b.title));
+          if (self.sortBy === 'domain') return String(a.domain || '').localeCompare(String(b.domain || ''));
+          return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
+        });
+      },
+
+      get groups() {
+        var out = [
+          { key: 'pinned', label: '置顶', items: [] },
+          { key: 'today', label: '今天', items: [] },
+          { key: 'week', label: '七天内', items: [] },
+          { key: 'older', label: '更早', items: [] }
+        ];
+        this.visibleList.forEach(function (b) {
+          if (b.pinned) { out[0].items.push(b); return; }
+          var d = this.daysAgo(b.created_at);
+          if (d <= 1) out[1].items.push(b);
+          else if (d <= 7) out[2].items.push(b);
+          else out[3].items.push(b);
+        }, this);
+        return out;
+      },
+
+      // ---------- 视图操作 ----------
+      selectView(key) {
+        this.view = key; this.folderId = null; this.tagId = null; this.query = '';
+        this.selected = [];
+      },
+      selectFolder(id) {
+        if (this.locked['folder:' + id]) {
+          var fp = this.permissions.find(function (x) { return x.target_type === 'folder' && x.target_id === id; });
+          if (fp && fp.visibility === 'admin_only') { this.loginError = ''; this.showLogin = true; return; }
+          var f = this.folders.find(function (x) { return x.id === id; });
+          this.lockedTarget = { type: 'folder', id: id, name: f ? f.name : '此文件夹' };
+          this.unlockPassword = ''; this.unlockError = '';
+          return;
+        }
+        this.view = 'folder'; this.folderId = id; this.tagId = null; this.query = ''; this.selected = [];
+      },
+      selectTag(id) {
+        if (this.locked['tag:' + id]) {
+          var tp = this.permissions.find(function (x) { return x.target_type === 'tag' && x.target_id === id; });
+          if (tp && tp.visibility === 'admin_only') { this.loginError = ''; this.showLogin = true; return; }
+          var t = this.tags.find(function (x) { return x.id === id; });
+          this.lockedTarget = { type: 'tag', id: id, name: t ? '#' + t.name : '此标签' };
+          this.unlockPassword = ''; this.unlockError = '';
+          return;
+        }
+        this.view = 'tag'; this.tagId = id; this.folderId = null; this.query = ''; this.selected = [];
+      },
+      onSearch() { this.selected = []; },
+      folderIdsIn(id) {
+        var out = [id];
+        var changed = true;
+        while (changed) {
+          changed = false;
+          for (var i = 0; i < this.folders.length; i++) {
+            var f = this.folders[i];
+            if (f.parent_id && out.indexOf(f.parent_id) >= 0 && out.indexOf(f.id) < 0) { out.push(f.id); changed = true; }
+          }
+        }
+        return out;
+      },
+      toggleSelect(id) {
+        var i = this.selected.indexOf(id);
+        if (i >= 0) this.selected.splice(i, 1); else this.selected.push(id);
+      },
+      toggleSelectAll(e) {
+        var checked = e.target.checked;
+        this.selected = checked ? this.allBookmarks.map(function (b) { return b.id; }) : [];
+      },
+
+      // ---------- 展示辅助 ----------
+      favicon(b) {
+        if (b.favicon) return b.favicon;
+        if (b.domain) return 'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(b.domain) + '&sz=64';
+        return DEFAULT_FAVICON;
+      },
+      onFaviconError(e, b) {
+        e.target.onerror = null;
+        e.target.src = DEFAULT_FAVICON;
+      },
+      tagColor(id) { var t = this.tags.find(function (x) { return x.id === id; }); return t ? t.color : '#3B49DF'; },
+      tagName(id) { var t = this.tags.find(function (x) { return x.id === id; }); return t ? t.name : ''; },
+      tagCount(id) {
+        var self = this;
+        return this.bookmarks.filter(function (b) { return !b.archived && !b.trashed && (b.tag_ids || []).indexOf(id) >= 0; }).length;
+      },
+      hexA(hex, a) {
+        var h = String(hex || '#3B49DF').replace('#', '');
+        if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+        var r = parseInt(h.slice(0, 2), 16) || 59;
+        var g = parseInt(h.slice(2, 4), 16) || 73;
+        var b = parseInt(h.slice(4, 6), 16) || 223;
+        return 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')';
+      },
+      permOf(b) {
+        var p = this.permissions.find(function (x) { return x.target_type === 'bookmark' && x.target_id === b.id; });
+        if (p && p.visibility !== 'public') return p.visibility;
+        var fp = this.permissions.find(function (x) { return x.target_type === 'folder' && x.target_id === b.folder_id; });
+        return fp ? fp.visibility : 'public';
+      },
+      folderName(id) { var f = this.folders.find(function (x) { return x.id === id; }); return f ? f.name : '未分类'; },
+      daysAgo(ts) {
+        if (!ts) return 99999;
+        var s = String(ts).replace(' ', 'T');
+        if (!/[Zz]|[+-]\d{2}:?\d{2}$/.test(s)) s += 'Z';
+        var t = new Date(s).getTime();
+        if (!isFinite(t)) return 99999;
+        return (Date.now() - t) / 86400000;
+      },
+      relativeTime(ts) {
+        var d = this.daysAgo(ts);
+        if (d > 90000) return '';
+        if (d < 1 / 24) return Math.max(1, Math.floor(d * 1440)) + ' 分钟前';
+        if (d < 1) return Math.floor(d * 24) + ' 小时前';
+        if (d < 30) return Math.floor(d) + ' 天前';
+        return new Date(String(ts).replace(' ', 'T')).toLocaleDateString('zh-CN');
+      },
+
+      // ---------- 认证 ----------
+      async doLogin() {
+        this.loginBusy = true; this.loginError = '';
+        try {
+          await this.api('/auth/login', { method: 'POST', body: { password: this.loginPassword } });
+          this.showLogin = false; this.loginPassword = '';
+          await this.load();
+          this.toastMsg('登录成功，已进入管理模式');
+        } catch (e) { this.loginError = e.message; }
+        finally { this.loginBusy = false; }
+      },
+      async logout() {
+        try { await this.api('/auth/logout', { method: 'POST' }); } catch (e) { /* noop */ }
+        this.isAdmin = false; this.settingsOpen = false; this.selected = [];
+        await this.load();
+        this.toastMsg('已退出登录');
+      },
+      async doUnlock() {
+        this.unlockBusy = true; this.unlockError = '';
+        try {
+          await this.api('/auth/unlock', {
+            method: 'POST',
+            body: { type: this.lockedTarget.type, id: this.lockedTarget.id, password: this.unlockPassword }
+          });
+          this.lockedTarget = null; this.unlockPassword = '';
+          await this.loadData();
+          this.toastMsg('解锁成功');
+        } catch (e) { this.unlockError = e.message; }
+        finally { this.unlockBusy = false; }
+      },
+
+      // ---------- 书签 CRUD ----------
+      openBookmarkDialog(b) {
+        this.editingId = b ? b.id : null;
+        this.form = {
+          title: b ? b.title : '', url: b ? b.url : '', description: b ? b.description : '',
+          favicon: b ? b.favicon : '', folder_id: b && b.folder_id ? b.folder_id : '',
+          tag_ids: b ? (b.tag_ids || []).slice() : [], starred: b ? !!b.starred : false, pinned: b ? !!b.pinned : false
+        };
+        this.formError = '';
+        this.bookmarkDialog = true;
+      },
+      toggleFormTag(id) {
+        var i = this.form.tag_ids.indexOf(id);
+        if (i >= 0) this.form.tag_ids.splice(i, 1); else this.form.tag_ids.push(id);
+      },
+      async saveBookmark() {
+        this.formError = '';
+        var payload = {
+          op: this.editingId ? 'update' : 'create', kind: 'bookmark',
+          data: {
+            id: this.editingId || null, title: this.form.title, url: this.form.url,
+            description: this.form.description, favicon: this.form.favicon,
+            folder_id: this.form.folder_id || null, tag_ids: this.form.tag_ids,
+            starred: this.form.starred, pinned: this.form.pinned
+          }
+        };
+        try {
+          await this.api('/admin/mutate', { method: 'POST', body: payload });
+          this.bookmarkDialog = false;
+          await this.loadData();
+          this.toastMsg(this.editingId ? '书签已更新' : '书签已添加');
+        } catch (e) { this.formError = e.message; }
+      },
+      async removeBookmark(b) {
+        if (!window.confirm('确定删除「' + b.title + '」？将移入回收站。')) return;
+        try {
+          await this.api('/admin/mutate', { method: 'POST', body: { op: 'delete', kind: 'bookmark', data: { id: b.id } } });
+          await this.loadData();
+          this.toastMsg('已移入回收站');
+        } catch (e) { this.toastMsg(e.message); }
+      },
+      async toggleStar(b) {
+        try {
+          await this.api('/admin/mutate', {
+            method: 'POST',
+            body: { op: 'update', kind: 'bookmark', data: { id: b.id, title: b.title, url: b.url, description: b.description, favicon: b.favicon, folder_id: b.folder_id, tag_ids: b.tag_ids, starred: !b.starred, pinned: b.pinned, archived: b.archived, trashed: b.trashed } }
+          });
+          await this.loadData();
+        } catch (e) { this.toastMsg(e.message); }
+      },
+      openFolderDialog() { this.simpleDialog = 'folder'; this.simpleName = ''; this.simpleParent = ''; this.simpleColor = '#3B49DF'; },
+      openTagDialog() { this.simpleDialog = 'tag'; this.simpleName = ''; this.simpleParent = ''; this.simpleColor = '#3B49DF'; },
+      async saveSimple() {
+        if (!this.simpleName.trim()) return;
+        try {
+          await this.api('/admin/mutate', {
+            method: 'POST',
+            body: {
+              op: 'create', kind: this.simpleDialog === 'folder' ? 'folder' : 'tag',
+              data: this.simpleDialog === 'folder'
+                ? { name: this.simpleName, parent_id: this.simpleParent || null, icon: 'folder', sort_order: 99 }
+                : { name: this.simpleName, color: this.simpleColor }
+            }
+          });
+          this.simpleDialog = null;
+          await this.loadData();
+          this.toastMsg('创建成功');
+        } catch (e) { this.toastMsg(e.message); }
+      },
+
+      // ---------- 批量操作 ----------
+      async bulkAction(action) {
+        var payload = { ids: this.selected.slice(), action: action };
+        if (action === 'permission') {
+          var v = window.prompt('设置权限（public / global_password / independent / admin_only）：', 'public');
+          if (!v) return;
+          payload.visibility = v.trim();
+        }
+        if (action === 'move') {
+          var hint = this.flatFolders.map(function (f) { return f.id + ' = ' + f.name; }).join('\n');
+          var id = window.prompt('输入目标文件夹 ID（留空 = 未分类）：\n' + hint, '');
+          if (id === null) return;
+          payload.folder_id = id.trim() || null;
+        }
+        try {
+          await this.api('/admin/bulk', { method: 'POST', body: payload });
+          this.selected = [];
+          await this.loadData();
+          this.toastMsg('批量操作完成');
+        } catch (e) { this.toastMsg(e.message); }
+      },
+
+      // ---------- 设置中心 ----------
+      openSettings() {
+        this.settingsOpen = true;
+        this.settingsTab = 'access';
+        var self = this;
+        this.api('/admin/webdav').then(function (r) {
+          self.dav = {
+            url: r.config.url || '', username: r.config.username || '',
+            password: '', backup_path: r.config.backup_path || 'bookmarks',
+            has_password: !!r.config.has_password
+          };
+        }).catch(function () { /* noop */ });
+      },
+      async saveSettings() {
+        try {
+          await this.api('/admin/settings', { method: 'POST', body: this.settingsForm });
+          this.settingsSaved = true;
+          this.toastMsg('设置已保存');
+          await this.load();
+          var self = this;
+          setTimeout(function () { self.settingsSaved = false; }, 2200);
+        } catch (e) { this.toastMsg(e.message); }
+      },
+      setPermField(row, field, value) { row[field] = value; },
+      async savePermission(row) {
+        try {
+          await this.api('/admin/permission', {
+            method: 'POST',
+            body: { target_type: row.type, target_id: row.id, visibility: row.visibility, password: row.password || '' }
+          });
+          row.password = '';
+          await this.loadData();
+          this.toastMsg('权限已更新');
+        } catch (e) { this.toastMsg(e.message); }
+      },
+
+      async davTest() {
+        this.davBusy = true; this.davMsg = '';
+        try {
+          await this.davSaveSilent();
+          var r = await this.api('/admin/webdav/test', { method: 'POST' });
+          this.davLatency = r.latency;
+          this.davMsg = '连接成功 · HTTP ' + r.status;
+          this.davMsgOk = true;
+        } catch (e) { this.davMsg = e.message; this.davMsgOk = false; }
+        finally { this.davBusy = false; }
+      },
+      async davSaveSilent() {
+        await this.api('/admin/webdav', { method: 'POST', body: this.dav });
+      },
+      async davSave() {
+        this.davBusy = true;
+        try {
+          var r = await this.api('/admin/webdav', { method: 'POST', body: this.dav });
+          this.dav.has_password = r.config.has_password;
+          this.dav.password = '';
+          this.davMsg = '配置已加密保存'; this.davMsgOk = true;
+        } catch (e) { this.davMsg = e.message; this.davMsgOk = false; }
+        finally { this.davBusy = false; }
+      },
+      async davBackup() {
+        this.davBusy = true; this.davMsg = '';
+        try {
+          await this.davSaveSilent();
+          var r = await this.api('/admin/webdav/backup', { method: 'POST' });
+          this.davMsg = '已备份 ' + r.filename + '（' + r.size + ' 字节）'; this.davMsgOk = true;
+          await this.davList();
+        } catch (e) { this.davMsg = e.message; this.davMsgOk = false; }
+        finally { this.davBusy = false; }
+      },
+      async davList() {
+        try {
+          var r = await this.api('/admin/webdav/list');
+          this.davFiles = r.files || [];
+        } catch (e) { this.davMsg = e.message; this.davMsgOk = false; }
+      },
+      async davRestore(name) {
+        if (!window.confirm('确定从「' + name + '」恢复？当前书签将被覆盖。')) return;
+        this.davBusy = true;
+        try {
+          var r = await this.api('/admin/webdav/restore', { method: 'POST', body: { filename: name } });
+          this.davMsg = '已恢复 ' + r.restored + ' 条书签'; this.davMsgOk = true;
+          await this.loadData();
+        } catch (e) { this.davMsg = e.message; this.davMsgOk = false; }
+        finally { this.davBusy = false; }
+      },
+
+      async onImportFile(e) {
+        var file = e.target.files && e.target.files[0];
+        if (!file) return;
+        try {
+          var text = await file.text();
+          var format = /\.json$/i.test(file.name) ? 'json' : 'html';
+          var r = await this.api('/admin/import', { method: 'POST', body: { content: text, format: format } });
+          this.importMsg = '成功导入 ' + r.imported + ' 条书签';
+          await this.loadData();
+        } catch (err) { this.importMsg = '导入失败：' + err.message; }
+        e.target.value = '';
+      },
+      async exportData() {
+        try {
+          var res = await fetch('/api/admin/export', { credentials: 'same-origin' });
+          if (!res.ok) throw new Error('导出失败');
+          var blob = await res.blob();
+          var a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = 'bookmarks-export.json';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+          this.toastMsg('备份文件已导出');
+        } catch (e) { this.toastMsg(e.message); }
+      },
+      async previewGuest() {
+        await this.logout();
+        this.view = 'all';
+        this.toastMsg('已进入访客视角');
+      }
+    };
+  }
+
+  window.app = app;
+})();
