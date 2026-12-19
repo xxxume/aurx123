@@ -390,7 +390,7 @@
                     <label class="mb-1.5 block text-xs font-medium text-gray-600">全局访客密码（用于「全局密码」权限项）</label>
                     <input x-model="settingsForm.global_guest_password" type="password" placeholder="留空则不修改" class="field max-w-[320px]" />
                   </div>
-                  <div class="mt-4 flex justify-end"><button @click="saveSettings()" class="btn-primary" x-text="settingsSaved?'✓ 已保存':'保存设置'">保存设置</button></div>
+                  <div class="mt-4 flex items-center justify-end gap-2"><span x-show="saving" class="flex items-center gap-1.5 text-[11px] text-gray-400"><span class="inline-block h-3 w-3 animate-spin rounded-full border-2 border-gray-300 border-t-[#3B49DF]"></span>保存中…</span><button @click="saveSettings()" :disabled="saving" class="btn-primary disabled:opacity-60 disabled:cursor-not-allowed" x-text="saving?'保存中…':(settingsSaved?'✓ 已保存':'保存设置')">保存设置</button></div>
                 </div>
 
                 <div class="card">
@@ -406,7 +406,7 @@
                             <td class="px-3 py-2 text-gray-400" x-text="row.type==='folder'?'文件夹':'标签'"></td>
                             <td class="px-3 py-2"><select :value="row.visibility" @change="setPermField(row,'visibility',$event.target.value)" class="rounded-md border border-gray-200 px-2 py-1 text-[11px]"><option value="public">公开</option><option value="global_password">全局访客密码</option><option value="independent">独立密码</option><option value="admin_only">仅管理员</option></select></td>
                             <td class="px-3 py-2"><input :value="row.password||''" @input="setPermField(row,'password',$event.target.value)" :disabled="row.visibility!=='independent'" type="text" placeholder="—" class="w-28 rounded-md border border-gray-200 px-2 py-1 text-[11px] disabled:bg-gray-50 disabled:text-gray-300" /></td>
-                            <td class="px-3 py-2"><button @click="savePermission(row)" class="rounded-md bg-[#3B49DF] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2f3bc4]">应用</button></td>
+                            <td class="px-3 py-2"><button @click="savePermission(row)" :disabled="saving" class="rounded-md bg-[#3B49DF] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2f3bc4] disabled:opacity-60 disabled:cursor-not-allowed" x-text="savingPermId===row.type+':'+row.id?'…':'应用'">应用</button></td>
                           </tr>
                         </template>
                       </tbody>
@@ -509,7 +509,7 @@
                     <div><label class="mb-1.5 block text-xs font-medium text-gray-600">站长昵称</label><input x-model="settingsForm.owner_name" class="field max-w-[380px]" /></div>
                     <div><label class="mb-1.5 block text-xs font-medium text-gray-600">头像 URL</label><input x-model="settingsForm.owner_avatar" class="field max-w-[380px]" placeholder="https://..." /></div>
                   </div>
-                  <div class="mt-5 flex items-center gap-2"><button @click="saveSettings()" class="btn-primary" x-text="settingsSaved?'✓ 已保存':'保存设置'">保存设置</button><button @click="previewGuest()" class="btn-secondary">预览访客视角</button></div>
+                  <div class="mt-5 flex items-center gap-2"><button @click="saveSettings()" :disabled="saving" class="btn-primary disabled:opacity-60 disabled:cursor-not-allowed" x-text="saving?'保存中…':(settingsSaved?'✓ 已保存':'保存设置')">保存设置</button><button @click="previewGuest()" :disabled="saving" class="btn-secondary">预览访客视角</button><span x-show="saving" class="text-[11px] text-gray-400">保存中…</span></div>
                 </div>
               </div>
             </template>

@@ -260,18 +260,31 @@ function normalizeData(data) {
   return data;
 }
 
+// isolate 内内存缓存：避免每次请求都往返 WebDAV（写操作 write-through 更新）。
+// Cloudflare Workers 同一 isolate 会复用模块作用域，缓存可显著提速；isolate 回收后自动失效并重新读取。
+const _cache = new Map(); // key: WEBDAV_URL|target -> { data, at }
+const CACHE_TTL = 60 * 1000; // 60 秒内读请求走缓存；写操作会主动刷新，故数据新鲜度有保障
+function cacheKey(env) {
+  const cfg = davConfig(env);
+  return cfg.url + '|' + cfg.target;
+}
 async function loadData(env) {
   const cfg = davConfig(env);
+  const key = cacheKey(env);
+  const hit = _cache.get(key);
+  if (hit && (Date.now() - hit.at) < CACHE_TTL) return hit.data;
   let data = normalizeData(await davGet(cfg));
   if (!data) {
     data = await defaultData();
     await davPut(cfg, data);
   }
+  _cache.set(key, { data, at: Date.now() });
   return data;
 }
 async function saveData(ctx) {
   ctx.data.updated_at = new Date().toISOString();
   await davPut(ctx.cfg, ctx.data);
+  _cache.set(cacheKey(ctx.env), { data: ctx.data, at: Date.now() });
 }
 function nextId(ctx, kind) {
   const seq = ctx.data.seq || (ctx.data.seq = { folder: 1, tag: 1, bookmark: 1 });
@@ -420,9 +433,15 @@ async function handleBootstrap(ctx) {
   for (const p of perms) {
     if (isLocked(p, ctx)) flags[p.target_type + ':' + p.target_id] = true;
   }
-  const foldersOut = folders.map(f => ({ ...f, locked: !!flags['folder:' + f.id] }));
-  const tagsOut = tags.map(t => ({ ...t, locked: !!flags['tag:' + t.id] }));
-  const visibleBookmarks = bookmarks.filter(b => {
+  // 纯私人模式：未登录访客看不到任何内容，全部标记锁定
+  const privateGuest = ctx.mode === 'private' && !ctx.admin;
+  const foldersOut = folders.map(f => ({ ...f, locked: privateGuest || !!flags['folder:' + f.id] }));
+  const tagsOut = tags.map(t => ({ ...t, locked: privateGuest || !!flags['tag:' + t.id] }));
+  if (privateGuest) {
+    for (const f of folders) flags['folder:' + f.id] = true;
+    for (const t of tags) flags['tag:' + t.id] = true;
+  }
+  const visibleBookmarks = privateGuest ? [] : bookmarks.filter(b => {
     if (b.archived || b.trashed) return false;
     if (b.folder_id && flags['folder:' + b.folder_id]) return false;
     if (flags['bookmark:' + b.id]) return false;

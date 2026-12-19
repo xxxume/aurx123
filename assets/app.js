@@ -70,6 +70,8 @@
       ],
       settingsForm: { site_name: '', owner_name: '', owner_avatar: '', access_mode: 'hybrid', global_guest_password: '' },
       settingsSaved: false,
+      saving: false,
+      savingPermId: null,
       permissionRows: [],
       allBookmarks: [],
 
@@ -529,26 +531,48 @@
         this.davStatus();
       },
       async saveSettings() {
+        if (this.saving) return;
+        this.saving = true;
+        this.toastMsg('正在保存…');
         try {
           await this.api('/admin/settings', { method: 'POST', body: this.settingsForm });
+          // 直接本地同步，避免再次请求 /auth/me + /admin/all 造成多余 WebDAV 往返
+          this.siteSettings = Object.assign({}, this.siteSettings, {
+            site_name: this.settingsForm.site_name,
+            owner_name: this.settingsForm.owner_name,
+            owner_avatar: this.settingsForm.owner_avatar,
+            access_mode: this.settingsForm.access_mode
+          });
+          this.siteName = this.settingsForm.site_name || this.siteName;
+          this.ownerName = this.settingsForm.owner_name || this.ownerName;
+          this.avatar = this.settingsForm.owner_avatar || this.avatar;
           this.settingsSaved = true;
-          this.toastMsg('设置已保存');
-          await this.load();
+          this.toastMsg('✓ 设置已保存');
           var self = this;
           setTimeout(function () { self.settingsSaved = false; }, 2200);
-        } catch (e) { this.toastMsg(e.message); }
+        } catch (e) { this.toastMsg('保存失败：' + e.message); }
+        finally { this.saving = false; }
       },
       setPermField(row, field, value) { row[field] = value; },
       async savePermission(row) {
+        if (this.saving) return;
+        this.saving = true;
+        this.savingPermId = row.type + ':' + row.id;
+        this.toastMsg('正在保存权限…');
         try {
           await this.api('/admin/permission', {
             method: 'POST',
             body: { target_type: row.type, target_id: row.id, visibility: row.visibility, password: row.password || '' }
           });
           row.password = '';
-          await this.loadData();
-          this.toastMsg('权限已更新');
-        } catch (e) { this.toastMsg(e.message); }
+          // 本地同步权限状态，不重新拉全量数据
+          var key = row.type + ':' + row.id;
+          var perm = this.permissions.find(function (p) { return p.target_type + ':' + p.target_id === key; });
+          if (perm) perm.visibility = row.visibility;
+          else this.permissions.push({ target_type: row.type, target_id: row.id, visibility: row.visibility });
+          this.toastMsg('✓ 权限已更新');
+        } catch (e) { this.toastMsg('保存失败：' + e.message); }
+        finally { this.saving = false; this.savingPermId = null; }
       },
 
       async davStatus() {
