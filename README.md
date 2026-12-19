@@ -8,7 +8,6 @@
 bookmark-hub/
 ├── index.html                      # 单页应用：双栏工作台、解锁屏、设置中心、各类弹窗
 ├── _headers                        # Cloudflare Pages 安全响应头
-├── wrangler.toml                   # Pages 项目声明（供 CLI 部署，避免误判为 Workers）
 ├── schema.sql                      # D1 完整表结构 + 幂等种子数据（可在 D1 Console 粘贴）
 ├── assets/
 │   ├── app.js                      # Alpine.js 应用逻辑（API、权限、批量、WebDAV、导入导出）
@@ -115,7 +114,17 @@ bookmark-hub/
 **修复 B（当前确实是 Pages 项目，但部署命令填错）**：
 Settings → Build & deployment，把 Deploy command 清空；或改为 `npx wrangler pages deploy . --project-name <你的项目名>`，保存后重新部署。
 
-**CLI 部署**：项目根目录已附带 `wrangler.toml`（声明 `pages_build_output_dir = "."`），可用 `npx wrangler pages deploy . --project-name <项目名>`，**切勿用 `npx wrangler deploy`**（Workers 命令）。
+**CLI 部署（可选）**：需要命令行部署时，可在项目根目录自建 `wrangler.toml` 并声明 `pages_build_output_dir = "."`，用 `npx wrangler pages deploy . --project-name <项目名>` 部署，**切勿用 `npx wrangler deploy`**（Workers 命令）。
+注意：本项目**默认不附带 wrangler.toml**。因为一旦仓库里存在带 `pages_build_output_dir` 的 wrangler 配置文件，Cloudflare 会把「配置文件」当作唯一配置源，Dashboard 的绑定管理会被接管——表现为 **Settings 里「绑定」区域的「+ 添加」按钮变灰、无法添加 D1/KV**。若你走 Dashboard 配置路线（本方案默认），请勿添加该文件。
+
+## 排错：Settings 里「绑定」的「+ 添加」按钮是灰色 / 点不动
+
+根因：仓库里存在 `wrangler.toml` 或 `wrangler.jsonc`（含 `pages_build_output_dir`），Cloudflare 已把配置源切换为该文件，Dashboard 绑定界面被只读接管。
+
+解决：
+1. 从仓库删除 `wrangler.toml` / `wrangler.jsonc`，提交并重新部署。
+2. 若按钮仍灰：进入项目 Settings → Build & deployment，确认使用 Git 集成且构建命令为空；然后到该项目的 **Deployments**，对最新一次部署点 **Retry deployment**，让 Cloudflare 重新读取仓库配置。
+3. 环境变量（ADMIN_PASSWORD、JWT_SECRET）不受影响，仍可在 Dashboard 正常添加。
 
 ## 已知限制
 
