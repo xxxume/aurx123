@@ -8,6 +8,7 @@
 bookmark-hub/
 ├── index.html                      # 单页应用：双栏工作台、解锁屏、设置中心、各类弹窗
 ├── _headers                        # Cloudflare Pages 安全响应头
+├── wrangler.toml                   # Pages 项目声明（供 CLI 部署，避免误判为 Workers）
 ├── schema.sql                      # D1 完整表结构 + 幂等种子数据（可在 D1 Console 粘贴）
 ├── assets/
 │   ├── app.js                      # Alpine.js 应用逻辑（API、权限、批量、WebDAV、导入导出）
@@ -87,7 +88,34 @@ bookmark-hub/
 - **混合权限**（默认）：按权限矩阵逐项判断；锁定目录/标签在侧栏显示锁图标，点击弹出解锁屏，解锁后写入 30 天有效的 HttpOnly Cookie。
 - **纯私人**：未登录访客看不到任何书签内容。
 - 管理员 JWT 有效期 7 天，访客解锁 Cookie 有效期 30 天；两者均由服务端签名校验，前端无法伪造。
-- 解锁密码使用 PBKDF2-SHA256（12 万次迭代 + 随机盐）存储，WebDAV 密码使用 AES-GCM 加密后存入 D1。
+- 解锁密码使用 PBKDF2-SHA256（10 万次迭代 + 随机盐，符合 Cloudflare Workers 对迭代次数 ≤ 100000 的限制）存储，WebDAV 密码使用 AES-GCM 加密后存入 D1。
+
+## 排错：部署日志出现 `Executing user deploy command: npx wrangler deploy`
+
+这是**项目类型选错**导致的，不是源码问题。Cloudflare 把 Workers 和 Pages 合并到同一个「Workers & Pages」入口，日志里出现 "deploy command" 说明当前项目被创建成了 **Worker**；而 Pages Functions 只能在 **Pages** 项目里运行，因此 Wrangler 报 "functions directory and static files in its root"。
+
+**判断方法**：打开项目后看浏览器地址栏
+- `.../workers/services/view/...` → Worker 项目（类型错了）
+- `.../pages/view/...` → Pages 项目（类型正确）
+
+**修复 A（推荐，零构建）**：走「旧版 Pages 工作流」重建项目
+
+**最快方式**：浏览器直接打开 Pages 专属创建页（绕过新版 Workers 流程）：
+`https://dash.cloudflare.com/?to=/:account/pages/new`
+（`:account` 会自动替换为你的账户，登录后如未跳转，把 `:account` 换成地址栏里的账户 ID。）
+
+若从控制台进入：
+1. 在 Workers 和 Pages 页面点「创建应用程序」，下拉菜单里**不要选「来自 Git 仓库」**——那是新版 Workers 流程（截图里「配置您的 Worker 项目」即此流程），走下去仍会报 `wrangler deploy` 错误。
+2. 该界面下方有一行小字链接：**「需要使用旧版 Pages 工作流：继续前往 Pages」**，点击它进入真正的 Pages 创建流程。
+3. 在 Pages 流程里选 **Connect to Git** → GitHub → 选同一个仓库；或在「创建应用程序」下拉里选「上传静态文件」后同样点「继续前往 Pages」。
+4. Framework preset 选 **None**；**Build command 完全留空**；**Build output directory 填 `/`**。
+5. 不要填任何 "Deploy command" —— Pages 项目由 Cloudflare 直接上传目录并自动编译 `functions/`。
+6. 按上文第 2/4 步绑定 `DB`、可选 `KV` 与两个环境变量，然后 **Retry deployment**。
+
+**修复 B（当前确实是 Pages 项目，但部署命令填错）**：
+Settings → Build & deployment，把 Deploy command 清空；或改为 `npx wrangler pages deploy . --project-name <你的项目名>`，保存后重新部署。
+
+**CLI 部署**：项目根目录已附带 `wrangler.toml`（声明 `pages_build_output_dir = "."`），可用 `npx wrangler pages deploy . --project-name <项目名>`，**切勿用 `npx wrangler deploy`**（Workers 命令）。
 
 ## 已知限制
 

@@ -1,0 +1,23 @@
+# Bookmark Hub · Cloudflare Pages 项目声明
+#
+# 用途：让 Wrangler 明确识别本项目为 Pages（而非 Workers），
+#       供 CLI 部署使用：npx wrangler pages deploy . --project-name <你的项目名>
+#
+# 通过 Dashboard 的 Git 集成部署时，本文件不是必需的（构建命令留空、输出目录填 / 即可），
+# 但保留它可避免 Wrangler 误判项目类型。
+
+name = "bookmark-hub"
+compatibility_date = "2026-12-19"
+pages_build_output_dir = "."
+
+# 绑定建议在 Cloudflare Dashboard 中配置（Settings → Functions），
+# 或在本地开发时用 wrangler dev 时取消下面注释并填入真实 ID。
+#
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "bookmark-hub-db"
+# database_id = "<你的 D1 Database ID>"
+#
+# [[kv_namespaces]]
+# binding = "KV"
+# id = "<你的 KV Namespace ID>"

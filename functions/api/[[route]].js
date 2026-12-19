@@ -95,23 +95,37 @@ async function verifyJWT(token, secret) {
     return payload;
   } catch { return null; }
 }
+// Cloudflare Workers 的 Web Crypto 对 PBKDF2 迭代次数上限为 100000（超过会抛错）。
+const PBKDF2_ITERATIONS = 100000;
 async function hashPassword(password) {
+  const iterations = PBKDF2_ITERATIONS;
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const key = await crypto.subtle.importKey('raw', TE.encode(String(password)), 'PBKDF2', false, ['deriveBits']);
   const bits = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', salt, iterations: 120000, hash: 'SHA-256' }, key, 256
+    { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, key, 256
   );
-  return 'pbkdf2$' + b64url(salt) + '$' + b64url(bits);
+  return 'pbkdf2$' + iterations + '$' + b64url(salt) + '$' + b64url(bits);
 }
 async function verifyPassword(password, stored) {
   if (!stored) return false;
   if (!stored.startsWith('pbkdf2$')) return constantEqual(password, stored);
-  const [, s, h] = stored.split('$');
+  const parts = stored.split('$');
+  // 兼容两种格式：pbkdf2$<iterations>$<salt>$<hash>（新）与 pbkdf2$<salt>$<hash>（旧）
+  let iterations, s, h;
+  if (parts.length === 4) {
+    iterations = parseInt(parts[1], 10) || PBKDF2_ITERATIONS;
+    s = parts[2]; h = parts[3];
+  } else {
+    iterations = PBKDF2_ITERATIONS;
+    s = parts[1]; h = parts[2];
+  }
   if (!s || !h) return false;
   try {
+    // 兜底钳制到 100000，防止旧数据里的高迭代次数在 Workers 运行时抛错。
+    const safeIterations = Math.min(iterations, 100000);
     const key = await crypto.subtle.importKey('raw', TE.encode(String(password)), 'PBKDF2', false, ['deriveBits']);
     const bits = await crypto.subtle.deriveBits(
-      { name: 'PBKDF2', salt: unb64url(s), iterations: 120000, hash: 'SHA-256' }, key, 256
+      { name: 'PBKDF2', salt: unb64url(s), iterations: safeIterations, hash: 'SHA-256' }, key, 256
     );
     return constantEqual(b64url(bits), h);
   } catch { return false; }
