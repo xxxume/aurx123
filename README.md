@@ -117,20 +117,33 @@ Settings → Build & deployment，把 Deploy command 清空；或改为 `npx wra
 **CLI 部署（可选）**：需要命令行部署时，可在项目根目录自建 `wrangler.toml` 并声明 `pages_build_output_dir = "."`，用 `npx wrangler pages deploy . --project-name <项目名>` 部署，**切勿用 `npx wrangler deploy`**（Workers 命令）。
 注意：本项目**默认不附带 wrangler.toml**。因为一旦仓库里存在带 `pages_build_output_dir` 的 wrangler 配置文件，Cloudflare 会把「配置文件」当作唯一配置源，Dashboard 的绑定管理会被接管——表现为 **Settings 里「绑定」区域的「+ 添加」按钮变灰、无法添加 D1/KV**。若你走 Dashboard 配置路线（本方案默认），请勿添加该文件。
 
-## 排错：Settings 里「绑定」的「+ 添加」按钮是灰色 / 点不动
+## 排错：Settings 里「绑定」的「+ 添加」按钮是灰色 / 绑定列表空了
 
-根因：此前仓库里存在过 `wrangler.toml` / `wrangler.jsonc`（含 `pages_build_output_dir`），Cloudflare 把配置源切换成了「配置文件」，Dashboard 绑定界面被只读接管。删除文件后，**这个锁定状态仍挂在最近一次部署上，必须创建一个新的部署才会解除**。
+### 症状
+- 「变量和密钥」区块正常，但「绑定」区块的「+ 添加」是灰色、点不动
+- 绑定列表是空的（之前绑过的 D1/KV 消失了）
 
-解决（顺序很重要）：
-1. 确认仓库里已删除 `wrangler.toml` / `wrangler.jsonc`，提交到 GitHub。
-2. **触发一次全新的部署**——注意不是「Retry deployment」。Retry 只是把旧部署原样重跑，不会清除配置文件的 source-of-truth 锁定。任选其一：
-   - 向生产分支 push 一个新 commit（哪怕只改一个字），让 Git 集成自动创建新部署；
-   - 或项目 **Deployments** 页点 **Create deployment / 创建新部署**，选当前最新提交重新构建。
-3. 等新部署完成后**强制刷新** Settings 页面（Ctrl/Cmd + Shift + R），「绑定」区域的「+ 添加」应恢复可点。
-4. 添加 `DB`（D1）与可选 `KV`（变量名必须是 `DB` / `KV`），保存后再次创建一个新部署让绑定生效。
-5. 环境变量（ADMIN_PASSWORD、JWT_SECRET）不受影响，仍可正常添加，加密变量不回显明文属正常现象。
+### 根因
+仓库里曾存在过 `wrangler.toml` / `wrangler.jsonc`（含 `pages_build_output_dir`）。Cloudflare 检测到后把配置源切换成「配置文件」，Dashboard 绑定界面被只读接管；**那次带配置文件的空部署还会把已绑定的 D1/KV 覆盖清空**。删除文件后，锁定状态仍挂在部署记录上，需要清缓存 + 新部署才能彻底恢复。
 
-> 官方文档原文：*"If you decide that you do not want to use a Wrangler configuration file for configuration, you can safely delete it and create a new deployment. Configuration values from your last deployment will still apply and you will be able to edit them from the dashboard."* —— 删除配置文件后必须 **create a new deployment**，Retry 不算。
+### 快速修复（按顺序做，别跳步）
+1. **确认仓库已删除 `wrangler.toml` / `wrangler.jsonc`** 并提交到 GitHub（本地删了不算，云端仓库也要删）。
+2. **彻底清掉 Dashboard 前端缓存**——这一步最容易被忽略，很多"按钮灰"是缓存的旧状态：
+   - 用**隐身 / 无痕窗口**打开 `https://dash.cloudflare.com`，重新登录；
+   - 或 Ctrl/Cmd + Shift + R 强制刷新，再不行就退出登录重进。
+3. 进入项目 → **Settings → 绑定**，确认「+ 添加」恢复可点。
+4. **重新绑定**（之前的已被覆盖，必须重加）：
+   - `+ 添加` → **D1 database** → Variable name 填 `DB` → 选你的 D1 数据库 → Save
+   - `+ 添加` → **KV namespace** → Variable name 填 `KV` → 选你的 KV → Save（可选）
+5. 触发**一次全新部署**让绑定生效——注意不是「Retry deployment」：
+   - 向生产分支 push 一个新 commit（改一个字也行），Git 集成会自动创建新部署；
+   - 或在 **Deployments** 页点「创建新部署 / Create deployment」。
+6. 新部署完成后打开 `*.pages.dev` 验证书签能正常加载。
+
+### 补充说明
+- 环境变量（ADMIN_PASSWORD、JWT_SECRET）不受这次影响，加密变量不回显明文属正常。
+- 若按上面全部做完「+ 添加」仍是灰色：这是 Cloudflare Dashboard 的平台侧 bug（社区有多起报告，官方曾确认修复过类似问题）。此时**换浏览器 / 换网络**再试，仍不行就去 Cloudflare 提交工单，源码本身无需改动。
+- 官方文档原文：*"If you decide that you do not want to use a Wrangler configuration file, you can safely delete it and create a new deployment. Configuration values from your last deployment will still apply and you will be able to edit them from the dashboard."* 注意前提是 **create a new deployment**，Retry 不算。
 
 ## 已知限制
 
