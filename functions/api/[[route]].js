@@ -725,17 +725,67 @@ async function handleBulk(ctx, b) {
   return json({ ok: true, affected: ids.length });
 }
 
-function parseNetscapeHtml(html, targetFolder) {
+function decodeEntities(s) {
+  return String(s == null ? '' : s)
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"').replace(/&#39;/gi, "'").replace(/&apos;/gi, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => {
+      try { return String.fromCodePoint(parseInt(h, 16)); } catch { return ''; }
+    })
+    .replace(/&#(\d+);/g, (_, d) => {
+      try { return String.fromCodePoint(parseInt(d, 10)); } catch { return ''; }
+    });
+}
+
+// 解析 Netscape/Chrome 导出的 bookmarks.html，保留 <H3>/<DL> 文件夹层级。
+// 返回 { title, url, folderPath: [folderName, ...] }，folderPath 为从根到叶的文件夹名数组。
+function parseNetscapeHtml(html) {
   const out = [];
-  const re = /<A\s[^>]*HREF="([^"]+)"[^>]*>([\s\S]*?)<\/A>/gi;
+  const stack = [];          // 当前文件夹名路径
+  let pendingFolder = null;  // 最近遇到的 <H3>，等待其后的 <DL> 入栈
+  // 依次扫描：文件夹名(H3)、书签(A，含 HREF/标题)、退出层级(/DL)、进入层级(DL)
+  // A 标签不强制要求 <DT> 前缀，兼容部分导出工具；H3/DL 用于还原层级。
+  const tokenRe = /<H3\b[^>]*>([\s\S]*?)<\/H3>|<A\b[^>]*\bHREF\s*=\s*"([^"]*)"[^>]*>([\s\S]*?)<\/A\s*>|<\/DL\s*>|<DL\b[^>]*>/gi;
   let m;
-  while ((m = re.exec(html || ''))) {
-    let title = m[2].replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").trim();
-    if (!title) title = m[1];
-    out.push({ title: title.slice(0, 300), url: m[1], folder_id: targetFolder || null });
+  while ((m = tokenRe.exec(html || ''))) {
+    const tok = m[0];
+    if (/^<H3/i.test(tok)) {
+      pendingFolder = decodeEntities(m[1].replace(/<[^>]+>/g, '')).trim().slice(0, 120) || null;
+    } else if (/^<A/i.test(tok)) {
+      const url = m[2];
+      let title = decodeEntities(m[3].replace(/<[^>]+>/g, '')).trim() || url;
+      if (url) out.push({ title: title.slice(0, 300), url, folderPath: stack.slice() });
+      pendingFolder = null;
+    } else if (/^<\/DL/i.test(tok)) {
+      if (stack.length) stack.pop();
+    } else if (/^<DL/i.test(tok)) {
+      if (pendingFolder) { stack.push(pendingFolder); pendingFolder = null; }
+    }
   }
   return out;
+}
+
+// 按文件夹名路径自动创建（或复用）多级文件夹，返回最末级文件夹 id。
+function ensureFolderPath(ctx, path, baseId) {
+  let parent = baseId || null;
+  for (const raw of path || []) {
+    const name = String(raw || '').trim().slice(0, 120);
+    if (!name) continue;
+    let folder = ctx.data.folders.find(
+      f => String(f.name) === name && (f.parent_id || null) === (parent || null)
+    );
+    if (!folder) {
+      folder = {
+        id: nextId(ctx, 'folder'), name,
+        parent_id: parent || null, icon: 'folder',
+        sort_order: ctx.data.folders.length, created_at: new Date().toISOString()
+      };
+      ctx.data.folders.push(folder);
+    }
+    parent = folder.id;
+  }
+  return parent || baseId || null;
 }
 
 async function handleImport(ctx, b) {
@@ -744,43 +794,69 @@ async function handleImport(ctx, b) {
   const content = String(b.content || '');
   const format = String(b.format || 'html');
   const targetFolder = b.folder_id ? Number(b.folder_id) : null;
+  const preserve = b.preserve_folders !== false; // 默认保留浏览器原始文件夹层级
   let items = [];
   if (format === 'html') {
-    items = parseNetscapeHtml(content, targetFolder);
+    items = parseNetscapeHtml(content);
   } else {
     let parsed;
     try { parsed = JSON.parse(content); } catch { return fail('JSON 解析失败'); }
     if (Array.isArray(parsed)) items = parsed;
     else if (Array.isArray(parsed.bookmarks)) items = parsed.bookmarks;
-    else if (Array.isArray(parsed.roots)) {
-      const walk = nodes => {
+    else if (parsed.roots && typeof parsed.roots === 'object') {
+      // Chrome 原生书签 JSON：roots 是对象（bookmark_bar / other / synced），不是数组。
+      // 递归读取 folder 节点的 name 作为层级，忽略 Chrome 内置的可能是英文的容器名由调用方决定。
+      const walk = (nodes, path) => {
         for (const n of nodes || []) {
-          if (n.type === 'url') items.push({ title: n.name, url: n.url, folder_id: targetFolder });
-          if (n.children) walk(n.children);
+          if (!n || typeof n !== 'object') continue;
+          if (n.type === 'url' && n.url) {
+            items.push({ title: n.name || n.url, url: n.url, folderPath: path.slice() });
+          } else if (n.children) {
+            const name = String(n.name || '').trim();
+            const nextPath = name && preserve ? path.concat(name) : path;
+            walk(n.children, nextPath);
+          }
         }
       };
-      walk(parsed.roots);
+      const roots = parsed.roots;
+      const rootNodes = Array.isArray(roots) ? roots : Object.keys(roots).map(k => roots[k]);
+      // 顶层容器（书签栏/其他书签/移动设备书签）本身通常不需要作为文件夹，直接从其 children 开始
+      for (const r of rootNodes) {
+        if (r && Array.isArray(r.children)) walk(r.children, []);
+        else walk([r], []);
+      }
     } else return fail('无法识别的 JSON 结构');
   }
-  items = items.filter(i => i && i.url && /^https?:\/\//i.test(String(i.url))).slice(0, 2000);
+  items = items.filter(i => i && i.url && /^https?:\/\//i.test(String(i.url))).slice(0, 5000);
   if (!items.length) return fail('未解析到有效书签');
   const now = new Date().toISOString();
+  const foldersBefore = ctx.data.folders.length;
+  // 去重：同 URL 只导入一次，避免重复导入产生大量重复项
+  const seen = new Set(ctx.data.bookmarks.map(b => String(b.url || '')));
+  let imported = 0;
   for (const i of items) {
+    const url = String(i.url).slice(0, 2000);
+    if (seen.has(url)) continue;
+    seen.add(url);
+    const folderId = preserve
+      ? ensureFolderPath(ctx, i.folderPath || [], targetFolder)
+      : targetFolder;
     const id = nextId(ctx, 'bookmark');
     ctx.data.bookmarks.push({
       id,
       title: String(i.title || i.url).slice(0, 300),
-      url: String(i.url).slice(0, 2000),
+      url,
       description: String(i.description || '').slice(0, 1000),
       favicon: String(i.favicon || '').slice(0, 500),
-      folder_id: targetFolder,
+      folder_id: folderId,
       starred: 0, pinned: 0, archived: 0, trashed: 0,
       created_at: now, updated_at: now,
       tag_ids: []
     });
+    imported++;
   }
   await saveData(ctx);
-  return json({ ok: true, imported: items.length });
+  return json({ ok: true, imported, folders: ctx.data.folders.length - foldersBefore, duplicates: items.length - imported });
 }
 
 async function handleExport(ctx) {

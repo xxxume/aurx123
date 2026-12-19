@@ -80,6 +80,7 @@
       davMsg: '',
       davMsgOk: true,
       importMsg: '',
+      preserveFolders: true,
 
       // ---------- 初始化 ----------
       async init() {
@@ -626,8 +627,14 @@
         try {
           var text = await file.text();
           var format = /\.json$/i.test(file.name) ? 'json' : 'html';
-          var r = await this.api('/admin/import', { method: 'POST', body: { content: text, format: format } });
-          this.importMsg = '成功导入 ' + r.imported + ' 条书签';
+          var r = await this.api('/admin/import', {
+            method: 'POST',
+            body: { content: text, format: format, preserve_folders: this.preserveFolders }
+          });
+          var msg = '成功导入 ' + r.imported + ' 条书签';
+          if (r.folders) msg += '，自动创建 ' + r.folders + ' 个文件夹';
+          if (r.duplicates) msg += '，跳过 ' + r.duplicates + ' 条重复';
+          this.importMsg = msg;
           await this.loadData();
         } catch (err) { this.importMsg = '导入失败：' + err.message; }
         e.target.value = '';
