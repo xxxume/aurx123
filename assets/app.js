@@ -64,7 +64,7 @@
       settingsTab: 'access',
       settingsNav: [
         { key: 'access', label: '访客与权限', icon: 'shield' },
-        { key: 'webdav', label: 'WebDAV 同步', icon: 'cloud' },
+        { key: 'webdav', label: '数据源', icon: 'cloud' },
         { key: 'bulk', label: '批量与导入', icon: 'layers-3' },
         { key: 'site', label: '站点设置', icon: 'palette' }
       ],
@@ -73,12 +73,10 @@
       permissionRows: [],
       allBookmarks: [],
 
-      dav: { url: '', username: '', password: '', backup_path: 'bookmarks', has_password: false },
+      dav: { connected: false, status: 0, error: '', latency: 0, target: '', bookmarks: 0, updated_at: '' },
       davBusy: false,
-      davLatency: 0,
       davMsg: '',
       davMsgOk: true,
-      davFiles: [],
       importMsg: '',
 
       // ---------- 初始化 ----------
@@ -528,14 +526,7 @@
       openSettings() {
         this.settingsOpen = true;
         this.settingsTab = 'access';
-        var self = this;
-        this.api('/admin/webdav').then(function (r) {
-          self.dav = {
-            url: r.config.url || '', username: r.config.username || '',
-            password: '', backup_path: r.config.backup_path || 'bookmarks',
-            has_password: !!r.config.has_password
-          };
-        }).catch(function () { /* noop */ });
+        this.davStatus();
       },
       async saveSettings() {
         try {
@@ -560,55 +551,22 @@
         } catch (e) { this.toastMsg(e.message); }
       },
 
-      async davTest() {
+      async davStatus() {
         this.davBusy = true; this.davMsg = '';
         try {
-          await this.davSaveSilent();
-          var r = await this.api('/admin/webdav/test', { method: 'POST' });
-          this.davLatency = r.latency;
-          this.davMsg = '连接成功 · HTTP ' + r.status;
-          this.davMsgOk = true;
-        } catch (e) { this.davMsg = e.message; this.davMsgOk = false; }
-        finally { this.davBusy = false; }
-      },
-      async davSaveSilent() {
-        await this.api('/admin/webdav', { method: 'POST', body: this.dav });
-      },
-      async davSave() {
-        this.davBusy = true;
-        try {
-          var r = await this.api('/admin/webdav', { method: 'POST', body: this.dav });
-          this.dav.has_password = r.config.has_password;
-          this.dav.password = '';
-          this.davMsg = '配置已加密保存'; this.davMsgOk = true;
-        } catch (e) { this.davMsg = e.message; this.davMsgOk = false; }
-        finally { this.davBusy = false; }
-      },
-      async davBackup() {
-        this.davBusy = true; this.davMsg = '';
-        try {
-          await this.davSaveSilent();
-          var r = await this.api('/admin/webdav/backup', { method: 'POST' });
-          this.davMsg = '已备份 ' + r.filename + '（' + r.size + ' 字节）'; this.davMsgOk = true;
-          await this.davList();
-        } catch (e) { this.davMsg = e.message; this.davMsgOk = false; }
-        finally { this.davBusy = false; }
-      },
-      async davList() {
-        try {
-          var r = await this.api('/admin/webdav/list');
-          this.davFiles = r.files || [];
-        } catch (e) { this.davMsg = e.message; this.davMsgOk = false; }
-      },
-      async davRestore(name) {
-        if (!window.confirm('确定从「' + name + '」恢复？当前书签将被覆盖。')) return;
-        this.davBusy = true;
-        try {
-          var r = await this.api('/admin/webdav/restore', { method: 'POST', body: { filename: name } });
-          this.davMsg = '已恢复 ' + r.restored + ' 条书签'; this.davMsgOk = true;
-          await this.loadData();
-        } catch (e) { this.davMsg = e.message; this.davMsgOk = false; }
-        finally { this.davBusy = false; }
+          var r = await this.api('/admin/dav-status');
+          this.dav = {
+            connected: !!r.connected, status: r.status || 0, error: r.error || '',
+            latency: r.latency || 0, target: r.target || '',
+            bookmarks: r.bookmarks || 0, updated_at: r.updated_at || ''
+          };
+          this.davMsg = r.connected
+            ? 'WebDAV 连接正常 · 延迟 ' + r.latency + ' ms'
+            : '连接失败：' + (r.error || ('HTTP ' + r.status));
+          this.davMsgOk = !!r.connected;
+        } catch (e) {
+          this.davMsg = e.message; this.davMsgOk = false;
+        } finally { this.davBusy = false; }
       },
 
       async onImportFile(e) {

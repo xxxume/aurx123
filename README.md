@@ -1,6 +1,6 @@
 # Bookmark Hub · 现代化全栈书签管理器
 
-零构建、可直接部署到 Cloudflare Pages 的单页书签管理器。前端使用原生 HTML + Tailwind CDN + Alpine.js CDN + Lucide CDN；后端为 Pages Functions（Web Standards API）；数据存 D1，会话/初始化标记可选存 KV。
+零构建、可直接部署到 Cloudflare Pages 的单页书签管理器。前端使用原生 HTML + Tailwind CDN + Alpine.js CDN + Lucide CDN；后端为 Pages Functions（Web Standards API）；**所有数据存于 WebDAV 上的单个 JSON 文件，无需 D1、无需 KV、无需任何数据库绑定**。
 
 ## 项目文件树
 
@@ -8,24 +8,25 @@
 bookmark-hub/
 ├── index.html                      # 单页应用：双栏工作台、解锁屏、设置中心、各类弹窗
 ├── _headers                        # Cloudflare Pages 安全响应头
-├── schema.sql                      # D1 完整表结构 + 幂等种子数据（可在 D1 Console 粘贴）
 ├── assets/
-│   ├── app.js                      # Alpine.js 应用逻辑（API、权限、批量、WebDAV、导入导出）
+│   ├── app.js                      # Alpine.js 应用逻辑（API、权限、批量、导入导出）
 │   └── style.css                   # 轻量补充样式（滚动条、表单、卡片、动画）
 └── functions/
     └── api/
-        └── [[route]].js            # 全部后端 API：鉴权、服务端隔离、CRUD、权限、WebDAV、导入导出
+        └── [[route]].js            # 全部后端 API：鉴权、服务端隔离、CRUD、权限、WebDAV 读写、导入导出
 ```
+
+> 没有 `schema.sql`、没有 `wrangler.toml`、没有 `package.json`——不需要任何数据库或构建配置。
 
 ## 核心特性
 
-- **零构建部署**：无 `package.json`、无 `npm run build`，Cloudflare Pages 构建命令留空、输出目录填 `/` 即可。
-- **服务端硬隔离**：所有书签在 Pages Functions 中按 JWT/Cookie 与权限矩阵过滤后才下发；锁定目录/标签的结构会展示（带锁标识），但其中内容不下发。
-- **自动初始化**：首次请求自动 `CREATE TABLE IF NOT EXISTS` 并写入幂等示例数据，无需命令行迁移。
+- **零构建 + 零数据库**：无 `package.json`、无 D1/KV 绑定；构建命令留空、输出目录填 `/` 即可部署。数据全部在一个 WebDAV JSON 文件里。
+- **WebDAV 即数据源**：每次请求从 WebDAV 读取 JSON，写操作后原子写回；单 isolate 内串行化读-改-写，避免并发覆盖。文件可直接用任何 WebDAV 客户端下载、编辑、备份。
+- **服务端硬隔离**：所有书签在 Pages Functions 中按 JWT/Cookie 与权限矩阵过滤后才下发；锁定目录/标签的结构会展示（带锁标识），但其中内容绝不下发。
+- **自动初始化**：首次请求检测 WebDAV 文件不存在时，自动写入示例数据（5 文件夹 / 5 标签 / 10 书签），无需命令行。
 - **双栏工作台**：左侧快捷视图 / 文件夹树 / 标签 / 归档回收站 / 站长卡片；右侧吸顶工具栏与分组书签列表。
 - **分级权限**：公开、全局访客密码、独立密码、仅管理员四档，支持逐文件夹/标签配置。
-- **WebDAV 备份**：AES-GCM 加密保存密码，支持测试连接、立即备份、远程列表与一键恢复。
-- **批量治理**：多选、批量改权限 / 移动 / 归档 / 删除，支持 bookmarks.html 与 JSON 导入导出。
+- **批量治理**：多选、批量改权限 / 移动 / 归档 / 删除，支持 `bookmarks.html` 与 JSON 导入导出。
 
 ## 快速开始
 
@@ -35,51 +36,75 @@ bookmark-hub/
 
 ## 5 分钟 GitHub + Cloudflare 部署清单
 
-### 1. 上传 GitHub（约 1 分钟）
-1. 在 GitHub 新建一个空仓库（建议设为 Private 或 Public 均可）。
+### 1. 准备 WebDAV（约 1 分钟）
+
+任何一个标准 WebDAV 服务都可以：Nextcloud、ownCloud、坚果云（用**应用密码**）、Box.com、自建 nginx/Apache WebDAV 等。记下三样东西：
+
+- **WebDAV URL**：指向一个**目录**（如 `https://dav.example.com/remote.php/dav/files/user/bookmarks`），或直接指向一个以 `.json` 结尾的**完整文件路径**（如 `.../bookmarks/my-data.json`）。
+- **用户名 / 密码**（或应用密码）。匿名可写的服务可留空用户名。
+
+> 若 URL 是目录，程序会在其中读写 `bookmark-hub-data.json`；若 URL 以 `.json` 结尾，则直接把它当作数据文件。确保该目录已存在且有写权限。
+
+### 2. 上传 GitHub（约 1 分钟）
+
+1. GitHub 新建空仓库（Public / Private 均可）。
 2. 将本目录**全部文件**（含隐藏的 `_headers`）上传到仓库根目录，保持目录结构不变。
 3. 确认 `functions/api/[[route]].js` 路径正确——方括号文件名必须原样保留。
-
-### 2. 创建 D1 数据库（约 1 分钟）
-1. Cloudflare Dashboard → **Workers & Pages** → **D1** → **Create database**。
-2. 名称随意（如 `bookmark-hub-db`），创建后记下数据库。
-3. 可选但推荐：进入该数据库的 **Console**，把 `schema.sql` 全部内容粘贴执行一遍（后端也可自动建表，此步用于提前确认结构）。
-4. 可选：创建 KV namespace（如 `bookmark-hub-kv`），用于缓存初始化标记。
+4. **不要**添加 `wrangler.toml`（会导致 Dashboard 绑定管理被接管，虽然本方案已不用绑定，但保持一致更干净）。
 
 ### 3. 创建 Pages 项目（约 1 分钟）
-1. **Workers & Pages** → **Create** → **Pages** → **Connect to Git** → 选择刚才的仓库。
-2. Build settings：
-   - **Build command**：留空（不填任何内容）
-   - **Build output directory**：填 `/`
-   - **Root directory**：留 `/`
-3. 点击 **Save and Deploy**。首次部署约 10–30 秒。
 
-### 4. 绑定数据库与环境变量（约 1 分钟）
-进入项目 → **Settings**：
-1. **Functions → D1 database bindings** → Add binding：
-   - Variable name 填 `DB` → 选择第 2 步创建的 D1 数据库 → Save。
-2. **Functions → KV namespace bindings**（可选）→ Add binding：
-   - Variable name 填 `KV` → 选择第 2 步创建的 KV → Save。
-3. **Environment variables** → Add variable：
-   - `ADMIN_PASSWORD` = 你的管理员登录密码（务必设强密码）
-   - `JWT_SECRET` = 一段随机长字符串（用于签名 Token 与加密 WebDAV 密码，变更后所有会话失效）
-   - 生产环境建议两者都勾选 **Encrypt**，并同时添加到 Production 与 Preview。
-4. 保存后进入 **Deployments** → 点击最新一次部署右侧的 **⋯ → Retry deployment**，使绑定生效。
+1. 浏览器打开 Pages 专属创建页（绕过新版 Workers 流程）：
+   `https://dash.cloudflare.com/?to=/:account/pages/new`
+   （`:account` 通常自动替换；未跳转就换成地址栏里的账户 ID。）
+   或从控制台：Workers & Pages → 创建应用程序 → 找到「**需要使用旧版 Pages 工作流：继续前往 Pages**」链接进入。
+2. 选 **Connect to Git** → GitHub → 选刚才的仓库。
+3. Build settings：
+   - **Framework preset**：None
+   - **Build command**：完全留空
+   - **Build output directory**：填 `/`
+   - **Root directory**：填 `/`
+4. 确认页面**没有** "Deploy command" 字段。点击 **Save and Deploy**。
+
+### 4. 配置环境变量（约 1 分钟）
+
+进入项目 → **Settings → Variables and Secrets → Add variable**，添加：
+
+| 变量名 | 必填 | 说明 |
+| --- | --- | --- |
+| `WEBDAV_URL` | 是 | WebDAV 目录地址，或以 `.json` 结尾的完整文件路径 |
+| `WEBDAV_USER` | 否 | WebDAV 用户名（匿名可留空） |
+| `WEBDAV_PASS` | 否 | WebDAV 密码 / 应用密码 |
+| `ADMIN_PASSWORD` | 是 | 管理员后台登录密码（务必设强密码） |
+| `JWT_SECRET` | 是 | 随机长字符串，用于签名 Token；变更后所有会话失效 |
+
+- 生产环境建议全部勾选 **Encrypt**，并同时添加到 **Production** 与 **Preview**。
+- 保存后进入 **Deployments** → **Retry deployment** 让变量生效（环境变量用 Retry 即可，不像绑定那样需要新部署）。
 
 ### 5. 验证（约 1 分钟）
+
 1. 打开 Pages 分配的 `*.pages.dev` 域名，应看到完整书签工作台。
 2. 点击左下角站长卡片的管理按钮 → 输入 `ADMIN_PASSWORD` → 进入设置中心。
-3. 访客视角：退出登录后，点击「技术书籍」文件夹，输入 `demo1234` 应可解锁。
-4. 在设置中心的 WebDAV 卡片填写连接信息，点击「测试连接」验证延迟。
+3. 设置中心 →「数据源」页 → 点「重新检测」，应显示 **WebDAV 已连接** 及延迟。
+4. 访客视角：退出登录后，点击「技术书籍」文件夹，输入 `demo1234` 应可解锁。
 
 ## 环境变量说明
 
 | 变量 | 必填 | 说明 |
 | --- | --- | --- |
-| `DB` | 是 | D1 数据库绑定名（在 Functions 绑定里配置，不是环境变量） |
-| `KV` | 否 | KV 命名空间绑定名，用于缓存初始化标记；未绑定会自动降级为 D1 检查 |
+| `WEBDAV_URL` | 是 | WebDAV 地址；目录或完整 `.json` 文件路径。未设置时所有接口返回明确错误 |
+| `WEBDAV_USER` | 否 | 有 Basic 认证时填写 |
+| `WEBDAV_PASS` | 否 | 有 Basic 认证时填写；坚果云等需填应用密码 |
 | `ADMIN_PASSWORD` | 是 | 管理员后台密码 |
-| `JWT_SECRET` | 是 | JWT HMAC 签名密钥 + WebDAV 密码 AES-GCM 派生密钥 |
+| `JWT_SECRET` | 是 | JWT HMAC 签名密钥（HS256）；建议 32 位以上随机串 |
+
+## 数据存储说明
+
+- **单一 JSON 文件**：结构包含 `folders` / `tags` / `bookmarks`（含 `tag_ids`） / `permissions` / `settings` / `seq`（自增 ID 计数器）。
+- **首次自动初始化**：WebDAV 文件不存在时写入示例数据；文件存在则直接读取，绝不覆盖你的数据。
+- **备份**：直接用 WebDAV 客户端下载那个 JSON 文件即为完整备份；设置中心的「导出」也可导出本地快照。
+- **恢复**：把之前导出的 JSON 改名为 `bookmark-hub-data.json` 上传回 WebDAV 覆盖即可（需保持 `format: bookmark-hub`）。
+- **多端一致**：所有写操作都写回 WebDAV，多个浏览器/设备看到的始终是同一份数据。
 
 ## 权限与隔离说明
 
@@ -87,66 +112,32 @@ bookmark-hub/
 - **混合权限**（默认）：按权限矩阵逐项判断；锁定目录/标签在侧栏显示锁图标，点击弹出解锁屏，解锁后写入 30 天有效的 HttpOnly Cookie。
 - **纯私人**：未登录访客看不到任何书签内容。
 - 管理员 JWT 有效期 7 天，访客解锁 Cookie 有效期 30 天；两者均由服务端签名校验，前端无法伪造。
-- 解锁密码使用 PBKDF2-SHA256（10 万次迭代 + 随机盐，符合 Cloudflare Workers 对迭代次数 ≤ 100000 的限制）存储，WebDAV 密码使用 AES-GCM 加密后存入 D1。
+- 解锁密码使用 PBKDF2-SHA256（10 万次迭代 + 随机盐，符合 Cloudflare Workers 对迭代次数 ≤ 100000 的限制）存储。
 
-## 排错：部署日志出现 `Executing user deploy command: npx wrangler deploy`
+## 排错
 
-这是**项目类型选错**导致的，不是源码问题。Cloudflare 把 Workers 和 Pages 合并到同一个「Workers & Pages」入口，日志里出现 "deploy command" 说明当前项目被创建成了 **Worker**；而 Pages Functions 只能在 **Pages** 项目里运行，因此 Wrangler 报 "functions directory and static files in its root"。
+### 打开网站提示「WebDAV 未配置」
 
-**判断方法**：打开项目后看浏览器地址栏
-- `.../workers/services/view/...` → Worker 项目（类型错了）
-- `.../pages/view/...` → Pages 项目（类型正确）
+说明 `WEBDAV_URL` 环境变量没生效。到 Settings → Variables and Secrets 确认变量名拼写（全大写、无空格），保存后 **Retry deployment**。
 
-**修复 A（推荐，零构建）**：走「旧版 Pages 工作流」重建项目
+### 数据源页显示「连接失败」
 
-**最快方式**：浏览器直接打开 Pages 专属创建页（绕过新版 Workers 流程）：
-`https://dash.cloudflare.com/?to=/:account/pages/new`
-（`:account` 会自动替换为你的账户，登录后如未跳转，把 `:account` 换成地址栏里的账户 ID。）
+1. 确认 WebDAV 地址可被公网访问（Cloudflare Workers 从外网请求，无法访问内网/本地地址）。
+2. 确认用户名密码正确；坚果云等要用**应用密码**而非登录密码。
+3. 确认 URL 指向的目录已存在且有写权限（首次会自动创建数据文件）。
+4. 部分服务对 `PROPFIND` 支持不完整——检测连接用的是 PROPFIND；若你的服务不支持但仍能 GET/PUT，可忽略连接状态，直接看书签能否加载。
 
-若从控制台进入：
-1. 在 Workers 和 Pages 页面点「创建应用程序」，下拉菜单里**不要选「来自 Git 仓库」**——那是新版 Workers 流程（截图里「配置您的 Worker 项目」即此流程），走下去仍会报 `wrangler deploy` 错误。
-2. 该界面下方有一行小字链接：**「需要使用旧版 Pages 工作流：继续前往 Pages」**，点击它进入真正的 Pages 创建流程。
-3. 在 Pages 流程里选 **Connect to Git** → GitHub → 选同一个仓库；或在「创建应用程序」下拉里选「上传静态文件」后同样点「继续前往 Pages」。
-4. Framework preset 选 **None**；**Build command 完全留空**；**Build output directory 填 `/`**。
-5. 不要填任何 "Deploy command" —— Pages 项目由 Cloudflare 直接上传目录并自动编译 `functions/`。
-6. 按上文第 2/4 步绑定 `DB`、可选 `KV` 与两个环境变量，然后 **Retry deployment**。
+### 部署日志出现 `Executing user deploy command: npx wrangler deploy`
 
-**修复 B（当前确实是 Pages 项目，但部署命令填错）**：
-Settings → Build & deployment，把 Deploy command 清空；或改为 `npx wrangler pages deploy . --project-name <你的项目名>`，保存后重新部署。
+这是**项目类型选错**：日志出现 "deploy command" 说明项目被创建成了 **Worker**，而 Pages Functions 只能在 **Pages** 项目运行。判断方法：地址栏 `.../pages/view/...` 是 Pages，`.../workers/services/view/...` 是 Worker。按上文「步骤 3」用 Pages 专属链接重建项目即可。
 
-**CLI 部署（可选）**：需要命令行部署时，可在项目根目录自建 `wrangler.toml` 并声明 `pages_build_output_dir = "."`，用 `npx wrangler pages deploy . --project-name <项目名>` 部署，**切勿用 `npx wrangler deploy`**（Workers 命令）。
-注意：本项目**默认不附带 wrangler.toml**。因为一旦仓库里存在带 `pages_build_output_dir` 的 wrangler 配置文件，Cloudflare 会把「配置文件」当作唯一配置源，Dashboard 的绑定管理会被接管——表现为 **Settings 里「绑定」区域的「+ 添加」按钮变灰、无法添加 D1/KV**。若你走 Dashboard 配置路线（本方案默认），请勿添加该文件。
+### 「绑定」按钮变灰
 
-## 排错：Settings 里「绑定」的「+ 添加」按钮是灰色 / 绑定列表空了
-
-### 症状
-- 「变量和密钥」区块正常，但「绑定」区块的「+ 添加」是灰色、点不动
-- 绑定列表是空的（之前绑过的 D1/KV 消失了）
-
-### 根因
-仓库里曾存在过 `wrangler.toml` / `wrangler.jsonc`（含 `pages_build_output_dir`）。Cloudflare 检测到后把配置源切换成「配置文件」，Dashboard 绑定界面被只读接管；**那次带配置文件的空部署还会把已绑定的 D1/KV 覆盖清空**。删除文件后，锁定状态仍挂在部署记录上，需要清缓存 + 新部署才能彻底恢复。
-
-### 快速修复（按顺序做，别跳步）
-1. **确认仓库已删除 `wrangler.toml` / `wrangler.jsonc`** 并提交到 GitHub（本地删了不算，云端仓库也要删）。
-2. **彻底清掉 Dashboard 前端缓存**——这一步最容易被忽略，很多"按钮灰"是缓存的旧状态：
-   - 用**隐身 / 无痕窗口**打开 `https://dash.cloudflare.com`，重新登录；
-   - 或 Ctrl/Cmd + Shift + R 强制刷新，再不行就退出登录重进。
-3. 进入项目 → **Settings → 绑定**，确认「+ 添加」恢复可点。
-4. **重新绑定**（之前的已被覆盖，必须重加）：
-   - `+ 添加` → **D1 database** → Variable name 填 `DB` → 选你的 D1 数据库 → Save
-   - `+ 添加` → **KV namespace** → Variable name 填 `KV` → 选你的 KV → Save（可选）
-5. 触发**一次全新部署**让绑定生效——注意不是「Retry deployment」：
-   - 向生产分支 push 一个新 commit（改一个字也行），Git 集成会自动创建新部署；
-   - 或在 **Deployments** 页点「创建新部署 / Create deployment」。
-6. 新部署完成后打开 `*.pages.dev` 验证书签能正常加载。
-
-### 补充说明
-- 环境变量（ADMIN_PASSWORD、JWT_SECRET）不受这次影响，加密变量不回显明文属正常。
-- 若按上面全部做完「+ 添加」仍是灰色：这是 Cloudflare Dashboard 的平台侧 bug（社区有多起报告，官方曾确认修复过类似问题）。此时**换浏览器 / 换网络**再试，仍不行就去 Cloudflare 提交工单，源码本身无需改动。
-- 官方文档原文：*"If you decide that you do not want to use a Wrangler configuration file, you can safely delete it and create a new deployment. Configuration values from your last deployment will still apply and you will be able to edit them from the dashboard."* 注意前提是 **create a new deployment**，Retry 不算。
+本方案**不需要任何绑定**（不用 D1/KV），请忽略「绑定」区，只配置「Variables and Secrets」里的 5 个环境变量即可。
 
 ## 已知限制
 
-- WebDAV 目录列表依赖服务端返回标准 PROPFIND XML，个别非标准实现可能无法列出文件（测试连接与备份仍可用）。
+- WebDAV 连接检测依赖服务端返回标准 PROPFIND 响应；个别非标准实现可能显示"连接失败"，但只要 GET/PUT 可用就不影响实际功能。
 - 浏览器 `bookmarks.html` 导入会提取所有链接，不还原原始多级文件夹结构，统一放入指定文件夹或未分类。
-- Tailwind Play CDN 会在浏览器控制台输出一条生产环境提示，不影响功能；如需消除，可自行构建 Tailwind 并替换 CDN（本方案刻意保持零构建）。
+- 单 isolate 内写操作已串行化；跨 isolate 的极高频并发写仍可能相互覆盖（个人书签场景几乎不会触发）。
+- Tailwind Play CDN 会在浏览器控制台输出一条生产环境提示，不影响功能；本方案刻意保持零构建。
