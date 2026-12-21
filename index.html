@@ -213,7 +213,6 @@
             <option value="created">最近添加</option>
             <option value="title">标题 A–Z</option>
             <option value="domain">域名</option>
-            <option value="visited">访问最多</option>
             <option value="custom">自定义排序（可拖拽）</option>
           </select>
           <!-- 主题切换 -->
@@ -285,14 +284,12 @@
                               <span class="truncate text-[12.5px] font-medium text-gray-800 dark:text-gray-100" x-text="b.title"></span>
                             </template>
                             <template x-if="b.kind!=='script'">
-                              <a :href="safeUrl(b.url)" target="_blank" rel="noopener noreferrer" @click="trackVisit(b)" class="truncate text-[12.5px] font-medium text-gray-800 hover:text-[#3B49DF] dark:text-gray-100 dark:hover:text-[#9AA6FF]" x-text="b.title"></a>
+                              <a :href="safeUrl(b.url)" target="_blank" rel="noopener noreferrer"  class="truncate text-[12.5px] font-medium text-gray-800 hover:text-[#3B49DF] dark:text-gray-100 dark:hover:text-[#9AA6FF]" x-text="b.title"></a>
                             </template>
                             <span x-show="b.kind==='script'" class="shrink-0 rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[9px] font-medium text-gray-500 dark:bg-gray-700 dark:text-gray-300" x-text="b.lang||'bash'"></span>
                             <i x-show="b.pinned" data-lucide="pin" class="h-3 w-3 shrink-0 text-[#3B49DF]"></i>
                             <i x-show="b.starred" data-lucide="star" class="h-3 w-3 shrink-0 fill-amber-400 text-amber-400"></i>
                             <i x-show="b.read_later" data-lucide="bookmark-check" class="h-3 w-3 shrink-0 text-[#3B49DF]" title="稍后读"></i>
-                            <i x-show="b.link_status==='dead'" data-lucide="unlink-2" class="h-3 w-3 shrink-0 text-red-500" title="可能失效"></i>
-                            <i x-show="b.link_status==='error'" data-lucide="alert-circle" class="h-3 w-3 shrink-0 text-amber-500" title="检测异常"></i>
                             <span x-show="permOf(b)==='admin_only'" :title="permInfo(b).title" class="shrink-0 cursor-help rounded bg-gray-100 px-1.5 py-0.5 text-[9px] font-medium text-gray-500 dark:bg-gray-700 dark:text-gray-300">仅管理员</span>
                             <span x-show="permOf(b)==='global_password' || permOf(b)==='independent'" :title="permInfo(b).title" class="shrink-0 cursor-help rounded bg-amber-50 px-1.5 py-0.5 text-[9px] font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">密码保护</span>
                           </div>
@@ -301,7 +298,6 @@
                           </template>
                           <div x-show="b.kind!=='script'" class="mt-0.5 flex items-center gap-2 text-[10.5px] text-gray-400">
                             <span class="truncate" x-text="b.domain"></span>
-                            <span x-show="b.visit_count" class="flex items-center gap-0.5"><i data-lucide="mouse-pointer-click" class="h-2.5 w-2.5"></i><span x-text="b.visit_count"></span></span>
                             <template x-for="tid in (b.tag_ids||[])" :key="tid"><span class="rounded px-1.5 py-px" :style="'background:'+hexA(tagColor(tid),0.1)+';color:'+tagColor(tid)" x-text="'#'+tagName(tid)"></span></template>
                           </div>
                         </div>
@@ -334,12 +330,11 @@
                           <img x-show="b.kind!=='script' && faviconMode!=='none'" :src="favicon(b)" @error="onFaviconError($event,b)" loading="lazy" decoding="async" :class="faviconMode==='large' ? 'h-14 w-14 rounded-xl' : 'h-8 w-8 rounded-lg'" class="shrink-0 bg-gray-50 object-contain dark:bg-gray-800" alt="" />
                           <div class="min-w-0 flex-1">
                             <template x-if="b.kind==='script'"><span class="line-clamp-1 text-[12.5px] font-semibold text-gray-800 dark:text-gray-100" x-text="b.title"></span></template>
-                            <template x-if="b.kind!=='script'"><a :href="safeUrl(b.url)" target="_blank" rel="noopener noreferrer" @click="trackVisit(b)" class="line-clamp-1 text-[12.5px] font-semibold text-gray-800 hover:text-[#3B49DF] dark:text-gray-100 dark:hover:text-[#9AA6FF]" x-text="b.title"></a></template>
+                            <template x-if="b.kind!=='script'"><a :href="safeUrl(b.url)" target="_blank" rel="noopener noreferrer"  class="line-clamp-1 text-[12.5px] font-semibold text-gray-800 hover:text-[#3B49DF] dark:text-gray-100 dark:hover:text-[#9AA6FF]" x-text="b.title"></a></template>
                             <div class="mt-0.5 truncate text-[10.5px] text-gray-400" x-text="b.kind==='script' ? (b.lang||'bash') : b.domain"></div>
                           </div>
                           <div class="flex shrink-0 items-center gap-1">
                             <i x-show="b.read_later" data-lucide="bookmark-check" class="h-3.5 w-3.5 text-[#3B49DF]"></i>
-                            <i x-show="b.link_status==='dead'" data-lucide="unlink-2" class="h-3.5 w-3.5 text-red-500"></i>
                             <i x-show="b.starred" data-lucide="star" class="h-3.5 w-3.5 fill-amber-400 text-amber-400"></i>
                           </div>
                         </div>
@@ -808,28 +803,14 @@
               </div>
             </template>
 
-            <!-- 链接体检与去重 -->
+            <!-- 数据整理（重复书签） -->
             <template x-if="settingsTab==='health'">
               <div class="space-y-5">
-                <div><h1 class="text-xl font-semibold text-gray-900">链接体检与去重</h1><p class="mt-1 text-xs text-gray-500">检测失效链接、合并重复书签，保持数据整洁。</p></div>
+                <div><h1 class="text-xl font-semibold text-gray-900">数据整理</h1><p class="mt-1 text-xs text-gray-500">合并重复书签，保持书签库整洁。</p></div>
 
                 <div class="card">
                   <div class="flex items-center justify-between">
-                    <div><h2 class="card-title">失效链接检测</h2><p class="mt-1 text-[11px] text-gray-400">手动触发：服务端用 HEAD（必要时降级 GET）检查 HTTP 状态码，每批 20 条；结果标记在书签上。</p></div>
-                    <button @click="checkLinks()" :disabled="checkBusy" class="btn-primary disabled:opacity-60" x-text="checkBusy?'检测中…':'开始检测'">开始检测</button>
-                  </div>
-                  <div x-show="checkProgress" class="mt-4 flex items-center gap-2 rounded-xl border border-[#E6E8F8] bg-[#F5F6FE] px-4 py-2.5 text-[11.5px] text-[#3B49DF] dark:border-[#3B49DF]/30 dark:bg-[#3B49DF]/10 dark:text-[#9AA6FF]"><span class="inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent"></span><span x-text="checkProgress"></span></div>
-                  <div x-show="checkResult" class="mt-4 flex gap-3 rounded-xl border border-[#EAEAEA] bg-[#FAFAFB] px-4 py-3 text-[12px] dark:border-gray-700 dark:bg-gray-800">
-                    <span class="text-gray-600 dark:text-gray-300">已检测 <b class="text-[#3B49DF]" x-text="checkResult&&checkResult.checked"></b> 条</span>
-                    <span class="text-gray-600 dark:text-gray-300">异常 <b class="text-red-500" x-text="checkResult&&checkResult.dead"></b> 条</span>
-                    <button @click="showDead()" class="ml-auto text-[#3B49DF] hover:underline">查看异常 →</button>
-                  </div>
-                  <p class="mt-3 text-[10px] text-gray-400">提示：在搜索框输入 <code class="rounded bg-gray-100 px-1 dark:bg-gray-700">is:dead</code> 可筛选出所有失效书签。</p>
-                </div>
-
-                <div class="card">
-                  <div class="flex items-center justify-between">
-                    <div><h2 class="card-title">重复书签</h2><p class="mt-1 text-[11px] text-gray-400">按网址识别重复项，合并后保留第一条并归并标签与访问数。</p></div>
+                    <div><h2 class="card-title">重复书签</h2><p class="mt-1 text-[11px] text-gray-400">按网址识别重复项，合并后保留第一条并归并标签。</p></div>
                     <button @click="loadDuplicates()" :disabled="dupLoading" class="btn-secondary" x-text="dupLoading?'分析中…':'重新分析'">重新分析</button>
                   </div>
                   <div x-show="dupTotal" class="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-200">
@@ -849,6 +830,62 @@
                       </div>
                     </template>
                     <p x-show="!dupLoading && dupGroups.length===0" class="py-6 text-center text-[11px] text-gray-400">点击「重新分析」检查重复书签</p>
+                  </div>
+                </div>
+              </div>
+            </template>
+
+            <!-- 排序管理 -->
+            <template x-if="settingsTab==='sort'">
+              <div class="space-y-5">
+                <div><h1 class="text-xl font-semibold text-gray-900 dark:text-gray-100">排序管理</h1><p class="mt-1 text-xs text-gray-500 dark:text-gray-400">上移 / 下移调整侧栏文件夹与标签的显示顺序，即时生效。</p></div>
+
+                <div class="card">
+                  <div class="flex items-center justify-between gap-3">
+                    <div><h2 class="card-title">文件夹顺序</h2><p class="mt-1 text-[11px] text-gray-400">按层级分组，只在同级内调整，不改变所属上级。</p></div>
+                    <span class="text-[11px] text-gray-400" x-text="folders.length+' 个'"></span>
+                  </div>
+                  <div class="mt-4 space-y-4">
+                    <template x-for="g in sortFolderGroups" :key="g.key">
+                      <div>
+                        <div class="mb-1.5 flex items-center gap-2"><span class="text-[10px] font-semibold uppercase tracking-wider text-gray-400" x-text="g.key==='root'?'顶层文件夹':('「'+g.label+'」的子文件夹')"></span><div class="h-px flex-1 bg-[#F0F0F0] dark:bg-gray-700"></div></div>
+                        <div class="space-y-1">
+                          <template x-for="(f,idx) in g.items" :key="f.id">
+                            <div class="flex items-center gap-2 rounded-lg border border-[#EAEAEA] px-3 py-2 dark:border-gray-700">
+                              <i data-lucide="folder" class="h-3.5 w-3.5 shrink-0 text-gray-400"></i>
+                              <span class="min-w-0 flex-1 truncate text-[12px] font-medium text-gray-700 dark:text-gray-200" x-text="f.name"></span>
+                              <span class="font-mono text-[10px] text-gray-300" x-text="idx+1"></span>
+                              <div class="flex shrink-0 items-center gap-0.5">
+                                <button @click="moveTaxonomy('folder', f.id, -1)" :disabled="sortBusy || idx===0" class="rounded p-1 text-gray-400 hover:bg-[#E6E8F8] hover:text-[#3B49DF] disabled:cursor-not-allowed disabled:opacity-30 dark:hover:bg-gray-700" title="上移"><i data-lucide="arrow-up" class="h-3.5 w-3.5"></i></button>
+                                <button @click="moveTaxonomy('folder', f.id, 1)" :disabled="sortBusy || idx===g.items.length-1" class="rounded p-1 text-gray-400 hover:bg-[#E6E8F8] hover:text-[#3B49DF] disabled:cursor-not-allowed disabled:opacity-30 dark:hover:bg-gray-700" title="下移"><i data-lucide="arrow-down" class="h-3.5 w-3.5"></i></button>
+                              </div>
+                            </div>
+                          </template>
+                        </div>
+                      </div>
+                    </template>
+                    <p x-show="sortFolderGroups.length===0" class="py-6 text-center text-[11px] text-gray-400">还没有文件夹，可在侧栏「+」新建</p>
+                  </div>
+                </div>
+
+                <div class="card">
+                  <div class="flex items-center justify-between gap-3">
+                    <div><h2 class="card-title">标签顺序</h2><p class="mt-1 text-[11px] text-gray-400">标签为平级列表，顺序会同步到侧栏与权限矩阵。</p></div>
+                    <span class="text-[11px] text-gray-400" x-text="tags.length+' 个'"></span>
+                  </div>
+                  <div class="mt-4 space-y-1">
+                    <template x-for="(t,idx) in sortTagList" :key="t.id">
+                      <div class="flex items-center gap-2 rounded-lg border border-[#EAEAEA] px-3 py-2 dark:border-gray-700">
+                        <span class="h-2 w-2 shrink-0 rounded-full" :style="'background:'+(t.color||'#3B49DF')"></span>
+                        <span class="min-w-0 flex-1 truncate text-[12px] font-medium text-gray-700 dark:text-gray-200" x-text="'# '+t.name"></span>
+                        <span class="font-mono text-[10px] text-gray-400" x-text="tagCount(t.id)"></span>
+                        <div class="flex shrink-0 items-center gap-0.5">
+                          <button @click="moveTaxonomy('tag', t.id, -1)" :disabled="sortBusy || idx===0" class="rounded p-1 text-gray-400 hover:bg-[#E6E8F8] hover:text-[#3B49DF] disabled:cursor-not-allowed disabled:opacity-30 dark:hover:bg-gray-700" title="上移"><i data-lucide="arrow-up" class="h-3.5 w-3.5"></i></button>
+                          <button @click="moveTaxonomy('tag', t.id, 1)" :disabled="sortBusy || idx===sortTagList.length-1" class="rounded p-1 text-gray-400 hover:bg-[#E6E8F8] hover:text-[#3B49DF] disabled:cursor-not-allowed disabled:opacity-30 dark:hover:bg-gray-700" title="下移"><i data-lucide="arrow-down" class="h-3.5 w-3.5"></i></button>
+                        </div>
+                      </div>
+                    </template>
+                    <p x-show="sortTagList.length===0" class="py-6 text-center text-[11px] text-gray-400">还没有标签，可在侧栏「+」新建</p>
                   </div>
                 </div>
               </div>

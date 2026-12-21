@@ -7,6 +7,9 @@
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#3B49DF"/><g transform="translate(4 4)"><path d="M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g></svg>'
   );
 
+  // 手动排序序号比较（文件夹 / 标签 / 书签共用）
+  function bySortOrder(a, b) { return (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0); }
+
   function app() {
     return {
       // ---------- 基础状态 ----------
@@ -106,7 +109,8 @@
         { key: 'access', label: '访客与权限', icon: 'shield' },
         { key: 'webdav', label: '数据源', icon: 'cloud' },
         { key: 'bulk', label: '批量与导入', icon: 'layers-3' },
-        { key: 'health', label: '链接体检', icon: 'activity' },
+        { key: 'health', label: '数据整理', icon: 'list-checks' },
+        { key: 'sort', label: '排序管理', icon: 'arrow-up-down' },
         { key: 'backup', label: '备份与恢复', icon: 'archive-restore' },
         { key: 'site', label: '站点设置', icon: 'palette' }
       ],
@@ -116,7 +120,7 @@
       accessBusy: false,
       _accessBaseline: '',
       permissionRows: [],
-      allBookmarks: [],
+      sortBusy: false,
 
       dav: { connected: false, status: 0, error: '', latency: 0, target: '', bookmarks: 0, updated_at: '' },
       davBusy: false,
@@ -141,10 +145,6 @@
       confirmState: null,
 
       // ---------- 扩展功能状态 ----------
-      // 链接体检
-      checkBusy: false,
-      checkResult: null,
-      checkProgress: '',
       // 去重
       dupLoading: false,
       dupGroups: [],
@@ -170,8 +170,10 @@
 
         // 导航状态一旦变化就关闭解锁屏。避免「点了加密文件夹 → 不输密码 → 改点普通文件夹」时
         // 解锁屏仍然盖住内容区。用 watch 兜底，覆盖命令面板等所有间接导航入口。
+        // 同时收起移动端侧栏：选完栏目后菜单自动关闭，无需再手动点 X。
         this.$watch('view + "|" + folderId + "|" + tagId + "|" + query', function () {
           self._clearUnlockPrompt();
+          self.sidebarOpen = false;
         });
 
         // 只在「新增了未替换的 <i data-lucide> 节点」时刷新图标。
@@ -240,11 +242,6 @@
           }
         });
 
-        // 访问计数队列：5 秒批量上报，页面隐藏时立即冲刷
-        var self2 = this;
-        this._visitQueue = [];
-        this._visitTimer = setInterval(function () { self2.flushVisits(); }, 5000);
-        document.addEventListener('visibilitychange', function () { if (document.hidden) self2.flushVisits(); });
       },
 
       applyTheme() {
@@ -359,8 +356,9 @@
 
       applyData(d) {
         this._invalidatePermCache();
-        this.folders = d.folders || [];
-        this.tags = d.tags || [];
+        // 侧栏、权限矩阵、排序管理等所有引用都直接使用手动排序后的顺序
+        this.folders = (d.folders || []).slice().sort(bySortOrder);
+        this.tags = (d.tags || []).slice().sort(bySortOrder);
         this.bookmarks = d.bookmarks || [];
         this.permissions = d.permissions || [];
         this.locked = d.locked || {};
@@ -391,7 +389,6 @@
           });
           this.permissionRows = rows;
           this._accessBaseline = this._accessSnapshot();
-          this.allBookmarks = this.bookmarks.slice();
         }
       },
 
@@ -434,11 +431,12 @@
         this.bookmarks.forEach(function (b) {
           if (b.trashed) { c.trash++; return; }
           if (b.archived) { c.archive++; return; }
+          // 脚本只在「脚本收藏」里统计，其余栏目与网页书签完全分开
+          if (b.kind === 'script') { c.script++; return; }
           c.all++;
           if (self.daysAgo(b.created_at) <= 7) c.recent++;
           if (b.starred) c.star++;
           if (b.read_later) c.later++;
-          if (b.kind === 'script') c.script++;
           if (!b.folder_id) c.unfiled++;
         });
         return c;
@@ -447,10 +445,42 @@
       get folderCounts() {
         var m = {};
         this.bookmarks.forEach(function (b) {
-          if (b.archived || b.trashed || !b.folder_id) return;
+          if (b.archived || b.trashed || !b.folder_id || b.kind === 'script') return;
           m[b.folder_id] = (m[b.folder_id] || 0) + 1;
         });
         return m;
+      },
+
+      // 批量治理表格只列网页书签；脚本统一在「脚本收藏」中管理
+      get allBookmarks() {
+        return this.bookmarks.filter(function (b) { return b.kind !== 'script'; });
+      },
+
+      // 排序管理：文件夹按同级分组（组内按 sort_order），标签为平级列表
+      get sortFolderGroups() {
+        var groups = [];
+        var seen = {};
+        var self = this;
+        this.folders.slice().sort(function (a, b) {
+          return (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0);
+        }).forEach(function (f) {
+          var pid = f.parent_id || null;
+          var key = pid === null ? 'root' : String(pid);
+          var g = seen[key];
+          if (!g) {
+            var pf = pid === null ? null : self.folders.find(function (x) { return x.id === pid; });
+            g = { key: key, label: pf ? pf.name : '顶层文件夹', items: [] };
+            seen[key] = g;
+            groups.push(g);
+          }
+          g.items.push(f);
+        });
+        return groups;
+      },
+      get sortTagList() {
+        return this.tags.slice().sort(function (a, b) {
+          return (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0);
+        });
       },
 
       get flatFolders() {
@@ -491,13 +521,19 @@
 
       get visibleList() {
         var self = this;
+        var scriptView = this.view === 'script';
+        // 归档 / 回收站属于数据治理视图，仍列出脚本以便恢复或彻底删除
+        var manageView = this.view === 'archive' || this.view === 'trash';
         var list = this.bookmarks.filter(function (b) {
+          var isScript = b.kind === 'script';
+          // 脚本统一归入「脚本收藏」：其余栏目只显示网页书签，反之亦然
+          if (scriptView ? !isScript : (isScript && !manageView)) return false;
           var active = !b.archived && !b.trashed;
           switch (self.view) {
             case 'recent': return active && self.daysAgo(b.created_at) <= 7;
             case 'star': return active && !!b.starred;
             case 'later': return active && !!b.read_later;
-            case 'script': return active && b.kind === 'script';
+            case 'script': return active;
             case 'unfiled': return active && !b.folder_id;
             case 'folder': return active && self.folderIdsIn(self.folderId).indexOf(b.folder_id) >= 0;
             case 'tag': return active && (b.tag_ids || []).indexOf(self.tagId) >= 0;
@@ -536,7 +572,6 @@
                 if (t.value === 'later') return !!b.read_later;
                 if (t.value === 'script') return b.kind === 'script';
                 if (t.value === 'link') return b.kind !== 'script';
-                if (t.value === 'dead') return b.link_status === 'dead' || b.link_status === 'error';
                 if (t.value === 'unfiled') return !b.folder_id;
                 return true;
               }
@@ -550,7 +585,6 @@
         return list.sort(function (a, b) {
           if (self.sortBy === 'title') return String(a.title).localeCompare(String(b.title));
           if (self.sortBy === 'domain') return String(a.domain || '').localeCompare(String(b.domain || ''));
-          if (self.sortBy === 'visited') return (Number(b.visit_count) || 0) - (Number(a.visit_count) || 0);
           if (self.sortBy === 'custom') return (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0);
           return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
         });
@@ -583,11 +617,14 @@
       },
       selectView(key) {
         this._clearUnlockPrompt();
+        this.sidebarOpen = false;
         this.view = key; this.folderId = null; this.tagId = null; this.query = '';
         this.selected = [];
       },
       selectFolder(id) {
         this._clearUnlockPrompt();
+        // 移动端选中栏目后自动收起菜单；加密文件夹弹解锁屏时也需要让内容区可见
+        this.sidebarOpen = false;
         if (this.locked['folder:' + id]) {
           var fp = this.permissions.find(function (x) { return x.target_type === 'folder' && x.target_id === id; });
           if (fp && fp.visibility === 'admin_only') { this.loginError = ''; this.showLogin = true; return; }
@@ -600,6 +637,7 @@
       },
       selectTag(id) {
         this._clearUnlockPrompt();
+        this.sidebarOpen = false;
         if (this.locked['tag:' + id]) {
           var tp = this.permissions.find(function (x) { return x.target_type === 'tag' && x.target_id === id; });
           if (tp && tp.visibility === 'admin_only') { this.loginError = ''; this.showLogin = true; return; }
@@ -704,7 +742,7 @@
       tagName(id) { var t = this.tags.find(function (x) { return x.id === id; }); return t ? t.name : ''; },
       tagCount(id) {
         var self = this;
-        return this.bookmarks.filter(function (b) { return !b.archived && !b.trashed && (b.tag_ids || []).indexOf(id) >= 0; }).length;
+        return this.bookmarks.filter(function (b) { return !b.archived && !b.trashed && b.kind !== 'script' && (b.tag_ids || []).indexOf(id) >= 0; }).length;
       },
       hexA(hex, a) {
         var h = String(hex || '#3B49DF').replace('#', '');
@@ -886,7 +924,6 @@
             var idx = this.bookmarks.findIndex(function (x) { return x.id === r.item.id; });
             if (idx >= 0) this.bookmarks.splice(idx, 1, r.item);
             else this.bookmarks.push(r.item);
-            this.allBookmarks = this.bookmarks.slice();
             this._invalidatePermCache();
           } else {
             await this.loadData();
@@ -972,65 +1009,6 @@
         finally { this.metaBusy = false; }
       },
 
-      // ---------- 访问计数（前端节流批量上报） ----------
-      trackVisit(b) {
-        // 所有人点击都计数；入队后每 5 秒批量上报，不阻塞跳转
-        if (!this._visitQueue) this._visitQueue = [];
-        this._visitQueue.push(b.id);
-        b.visit_count = (Number(b.visit_count) || 0) + 1;
-      },
-      async flushVisits() {
-        var q = this._visitQueue || [];
-        if (!q.length || !this._flushing) {
-          if (!q.length) return;
-          this._visitQueue = [];
-          this._flushing = true;
-          // 合并为一次批量上报：后端一次 fresh GET + 一次 PUT 即可，
-          // 以前按 id 并发 N 个写请求会在全局串行队列里排队，拖慢所有后台操作。
-          var counts = {};
-          q.forEach(function (id) { counts[id] = (counts[id] || 0) + 1; });
-          var items = Object.keys(counts).slice(0, 200).map(function (id) {
-            return { id: Number(id), n: counts[id] };
-          });
-          try {
-            await fetch('/api/admin/track-visit', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
-              credentials: 'same-origin', body: JSON.stringify({ items: items })
-            });
-          } catch (e) { /* noop */ }
-          this._flushing = false;
-        }
-      },
-
-      // ---------- 链接体检 ----------
-      async checkLinks() {
-        if (this.checkBusy) return;
-        // Workers Free 每次调用有 50 个子请求上限，服务端单批最多 20 条；前端按 20 条分批请求。
-        var BATCH = 20;
-        var ids = this.bookmarks.filter(function (b) {
-          return b.kind !== 'script' && !b.archived && !b.trashed && b.url;
-        }).map(function (b) { return b.id; });
-        if (!ids.length) { this.toastMsg('没有可检测的网页书签'); return; }
-        this.checkBusy = true; this.checkResult = null;
-        var batches = Math.ceil(ids.length / BATCH), total = 0, dead = 0, failed = 0;
-        try {
-          for (var i = 0; i < batches; i++) {
-            var part = ids.slice(i * BATCH, (i + 1) * BATCH);
-            this.checkProgress = '正在检测 ' + (i * BATCH + 1) + '–' + (i * BATCH + part.length) + ' / ' + ids.length + '…';
-            try {
-              var r = await this.api('/admin/check-links', { method: 'POST', body: { ids: part } });
-              total += Number(r.checked) || 0;
-              dead += Number(r.dead) || 0;
-              if (r.warning) failed++;
-            } catch (e) { failed++; } // 单批失败不中断其余批次
-          }
-          this.checkResult = { checked: total, dead: dead };
-          await this.loadData();
-          this.toastMsg('检测完成：' + total + ' 条，异常 ' + dead + ' 条' + (failed ? '（' + failed + ' 批未完全成功）' : ''));
-        } catch (e) { this.toastMsg('检测失败：' + e.message); }
-        finally { this.checkBusy = false; this.checkProgress = ''; }
-      },
-
       // ---------- 重复检测与合并 ----------
       async loadDuplicates() {
         this.dupLoading = true;
@@ -1085,6 +1063,43 @@
           this.toastMsg('已恢复 ' + r.restored + ' 条书签');
         } catch (e) { this.toastMsg('恢复失败：' + e.message); }
         finally { this.restoreBusy = false; }
+      },
+
+      // ---------- 文件夹 / 标签手动排序 ----------
+      // 文件夹只在同一个 parent_id 分组内上下移动，不会改变层级；标签为平级列表。
+      // 一次请求提交整组新序号，只产生一次 WebDAV 写入。
+      async moveTaxonomy(kind, id, dir) {
+        if (this.sortBusy) return;
+        var list;
+        if (kind === 'folder') {
+          var f = this.folders.find(function (x) { return Number(x.id) === Number(id); });
+          if (!f) return;
+          var pid = f.parent_id || null;
+          list = this.folders.filter(function (x) { return (x.parent_id || null) === pid; }).sort(bySortOrder);
+        } else {
+          list = this.sortTagList.slice();
+        }
+        var idx = list.findIndex(function (x) { return Number(x.id) === Number(id); });
+        var target = idx + dir;
+        if (idx < 0 || target < 0 || target >= list.length) return;
+        var tmp = list[idx]; list[idx] = list[target]; list[target] = tmp;
+        var items = list.map(function (x, i) { return { id: x.id, sort_order: i }; });
+        this.sortBusy = true;
+        try {
+          await this.api('/admin/reorder', { method: 'POST', body: { kind: kind, items: items } });
+          // 本地立即同步顺序，省掉一次全量拉取
+          var map = {};
+          items.forEach(function (it) { map[it.id] = it.sort_order; });
+          var arr = kind === 'folder' ? this.folders : this.tags;
+          arr.forEach(function (x) {
+            if (Object.prototype.hasOwnProperty.call(map, x.id)) x.sort_order = map[x.id];
+          });
+          if (kind === 'folder') this.folders = arr.slice().sort(bySortOrder);
+          else this.tags = arr.slice().sort(bySortOrder);
+          this._invalidatePermCache();
+          this.toastMsg('顺序已更新');
+        } catch (e) { this.toastMsg(e.message); }
+        finally { this.sortBusy = false; }
       },
 
       // ---------- 拖拽排序 ----------
@@ -1195,7 +1210,7 @@
             if (bk.kind === 'script') this.copyScript(bk);
             else {
               var url = this.safeUrl(bk.url);
-              if (url !== '#') { this.trackVisit(bk); window.open(url, '_blank', 'noopener,noreferrer'); }
+              if (url !== '#') { window.open(url, '_blank', 'noopener,noreferrer'); }
             }
           }
         }
@@ -1204,10 +1219,6 @@
         var idx = this.cmdResults.findIndex(function (x) { return x.id === r.id; });
         if (idx >= 0) this.cmdIndex = idx;
         this.cmdRun();
-      },
-      showDead() {
-        this.selectView('all');
-        this.query = 'is:dead';
       },
       copyBookmarklet() {
         try {
@@ -1248,7 +1259,7 @@
         var isFolder = this.simpleDialog === 'folder';
         var editing = !!this.simpleEditingId;
         var data = isFolder
-          ? { name: this.simpleName, parent_id: this.simpleParent || null, icon: 'folder', sort_order: 99 }
+          ? { name: this.simpleName, parent_id: this.simpleParent || null, icon: 'folder' }
           : { name: this.simpleName, color: this.simpleColor };
         if (editing) data.id = this.simpleEditingId;
         try {
@@ -1376,6 +1387,7 @@
       // ---------- 设置中心 ----------
       openSettings() {
         this.settingsOpen = true;
+        this.sidebarOpen = false;
         this.settingsTab = 'access';
         this.davStatus();
       },

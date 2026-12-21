@@ -261,6 +261,9 @@ function normalizeData(data) {
   data.permissions = Array.isArray(data.permissions) ? data.permissions : [];
   data.settings = data.settings && typeof data.settings === 'object' ? data.settings : {};
   if (!['large', 'small', 'none'].includes(data.settings.favicon_mode)) data.settings.favicon_mode = 'large';
+  // 文件夹 / 标签的手动排序序号（旧数据缺失时按 0 处理，稳定排序保持原有顺序）
+  for (const f of data.folders) f.sort_order = Number.isFinite(Number(f.sort_order)) ? Number(f.sort_order) : 0;
+  for (const t of data.tags) t.sort_order = Number.isFinite(Number(t.sort_order)) ? Number(t.sort_order) : 0;
   for (const b of data.bookmarks) {
     b.tag_ids = Array.isArray(b.tag_ids) ? b.tag_ids.map(Number) : [];
     b.starred = b.starred ? 1 : 0;
@@ -271,13 +274,9 @@ function normalizeData(data) {
     b.kind = b.kind === 'script' ? 'script' : 'link';
     b.code = typeof b.code === 'string' ? b.code : '';
     b.lang = typeof b.lang === 'string' && b.lang ? b.lang.slice(0, 30) : 'bash';
-    // 稍后读 / 访问统计 / 排序 / 链接体检字段（向后兼容旧数据，缺失即补默认值）
+    // 稍后读 / 自定义排序字段（向后兼容旧数据，缺失即补默认值）
     b.read_later = b.read_later ? 1 : 0;
-    b.visit_count = Number.isFinite(Number(b.visit_count)) && Number(b.visit_count) > 0 ? Math.floor(Number(b.visit_count)) : 0;
-    b.last_visited = typeof b.last_visited === 'string' ? b.last_visited : '';
     b.sort_order = Number.isFinite(Number(b.sort_order)) ? Number(b.sort_order) : 0;
-    b.link_status = ['ok', 'dead', 'error'].includes(b.link_status) ? b.link_status : '';
-    b.link_checked_at = typeof b.link_checked_at === 'string' ? b.link_checked_at : '';
   }
   if (!data.seq || typeof data.seq !== 'object') {
     const max = (arr) => arr.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0);
@@ -307,7 +306,9 @@ async function loadData(env, fresh) {
   }
   let data = normalizeData(await davGet(cfg));
   if (!data) {
-    data = await defaultData();
+    // 首次初始化同样要经过 normalizeData，补齐 tags/folders 的 sort_order 等新字段，
+    // 否则新装的库与已有库的字段结构不一致。
+    data = normalizeData(await defaultData());
     await davPut(cfg, data);
   }
   _cache.set(key, { data, at: Date.now() });
@@ -641,10 +642,6 @@ async function handleMutate(ctx, b) {
       if (has(flag)) fields[flag] = data[flag] ? 1 : 0;
     }
     if (has('sort_order')) fields.sort_order = clampInt(data.sort_order, 0, 999999, 0);
-    if (has('visit_count')) fields.visit_count = Math.max(0, Math.floor(Number(data.visit_count) || 0));
-    if (has('last_visited')) fields.last_visited = String(data.last_visited || '').slice(0, 40);
-    if (has('link_status')) fields.link_status = ['ok', 'dead', 'error'].includes(data.link_status) ? data.link_status : '';
-    if (has('link_checked_at')) fields.link_checked_at = String(data.link_checked_at || '').slice(0, 40);
     const wanted = has('tag_ids') && Array.isArray(data.tag_ids) ? data.tag_ids.map(Number).filter(Boolean) : null;
     if (targetId) {
       const bk = d.bookmarks.find(x => x.id === targetId);
@@ -664,8 +661,7 @@ async function handleMutate(ctx, b) {
         id: targetId, title: fields.title, url: fields.url || '',
         kind: fields.kind || 'link', code: fields.code || '', lang: fields.lang || 'bash',
         description: '', favicon: '', folder_id: null,
-        starred: 0, pinned: 0, archived: 0, trashed: 0, read_later: 0,
-        visit_count: 0, last_visited: '', sort_order: 0, link_status: '', link_checked_at: '',
+        starred: 0, pinned: 0, archived: 0, trashed: 0, read_later: 0, sort_order: 0,
         ...fields, tag_ids: wanted || [], created_at: now, updated_at: now
       });
     }
@@ -675,14 +671,16 @@ async function handleMutate(ctx, b) {
     let parent = data.parent_id ? Number(data.parent_id) : null;
     if (parent === targetId) parent = null;
     const icon = String(data.icon || 'folder').slice(0, 60);
-    const sort = clampInt(data.sort_order, 0, 9999, 0);
+    const hasSort = Object.prototype.hasOwnProperty.call(data, 'sort_order');
+    const nextSort = () => d.folders.reduce((m, f) => Math.max(m, Number(f.sort_order) || 0), 0) + 1;
     if (targetId) {
       const f = d.folders.find(x => x.id === targetId);
       if (!f) return fail('文件夹不存在');
-      Object.assign(f, { name, parent_id: parent, icon, sort_order: sort });
+      Object.assign(f, { name, parent_id: parent, icon });
+      if (hasSort) f.sort_order = clampInt(data.sort_order, 0, 9999, 0);
     } else {
       targetId = nextId(ctx, 'folder');
-      d.folders.push({ id: targetId, name, parent_id: parent, icon, sort_order: sort, created_at: new Date().toISOString() });
+      d.folders.push({ id: targetId, name, parent_id: parent, icon, sort_order: hasSort ? clampInt(data.sort_order, 0, 9999, 0) : nextSort(), created_at: new Date().toISOString() });
     }
   } else {
     const name = String(data.name || '').replace(/^#/, '').slice(0, 60);
@@ -690,18 +688,21 @@ async function handleMutate(ctx, b) {
     // 颜色只允许 #RRGGBB(或缩写/带 alpha) 形式，避免被塞进 :style 的任意内容
     const rawColor = String(data.color || '#3B49DF');
     const color = /^#[0-9a-fA-F]{3,8}$/.test(rawColor) ? rawColor : '#3B49DF';
+    const hasSort = Object.prototype.hasOwnProperty.call(data, 'sort_order');
+    const nextSort = () => d.tags.reduce((m, t) => Math.max(m, Number(t.sort_order) || 0), 0) + 1;
     if (targetId) {
       const t = d.tags.find(x => x.id === targetId);
       if (!t) return fail('标签不存在');
       if (d.tags.some(x => x.id !== targetId && x.name === name)) return fail('标签名已存在');
       Object.assign(t, { name, color });
+      if (hasSort) t.sort_order = clampInt(data.sort_order, 0, 9999, 0);
     } else {
       const existing = d.tags.find(t => t.name === name);
       if (existing) {
         targetId = existing.id;
       } else {
         targetId = nextId(ctx, 'tag');
-        d.tags.push({ id: targetId, name, color, created_at: new Date().toISOString() });
+        d.tags.push({ id: targetId, name, color, sort_order: hasSort ? clampInt(data.sort_order, 0, 9999, 0) : nextSort(), created_at: new Date().toISOString() });
       }
     }
   }
@@ -1062,9 +1063,7 @@ async function handleImportScripts(ctx, b) {
       title, url: '', kind: 'script', code,
       lang, description: String(it.description || '').trim().slice(0, 1000),
       favicon: '', folder_id: safeFolder, tag_ids: validTags.slice(),
-      starred: 0, pinned: 0, archived: 0, trashed: 0, read_later: 0,
-      visit_count: 0, last_visited: '', sort_order: 0,
-      link_status: '', link_checked_at: '',
+      starred: 0, pinned: 0, archived: 0, trashed: 0, read_later: 0, sort_order: 0,
       created_at: now, updated_at: now
     });
     imported++;
@@ -1086,7 +1085,7 @@ async function handleExport(ctx) {
 }
 
 // ============================================================
-// 扩展功能：元信息抓取 / 链接体检 / 访问统计 / 去重 / 排序 / 备份
+// 扩展功能：元信息抓取 / 去重 / 排序 / 备份
 // ============================================================
 
 // SSRF 防护：仅允许公网 http(s)，拒绝内网/回环/链路本地/云元数据地址。
@@ -1151,86 +1150,6 @@ async function handleFetchMeta(ctx, b) {
   }
 }
 
-// 批量链接体检：HEAD（失败降级 GET），返回每条状态；管理员主动触发，不自动定时执行。
-// 关键：Workers Free 每次 invocation 只有 50 个子请求（重定向链也计入），
-// 因此单次最多 20 条、并发 4，前端按 20 条一批分批调用，避免 "Too many subrequests" 导致 500。
-const CHECK_BATCH_LIMIT = 20;
-const CHECK_CONCURRENCY = 4;
-const CHECK_TIMEOUT_MS = 3500;
-
-async function probeLink(bk) {
-  const url = isPublicHttpUrl(bk.url);
-  if (!url) return { id: bk.id, status: 0, state: 'error' };
-  const ac = new AbortController();
-  const timer = setTimeout(() => { try { ac.abort(); } catch { /* noop */ } }, CHECK_TIMEOUT_MS);
-  try {
-    const ua = 'Mozilla/5.0 (compatible; BookmarkHub/1.0)';
-    let res = await fetch(url, { method: 'HEAD', headers: { 'User-Agent': ua }, redirect: 'follow', signal: ac.signal, cache: 'no-store' });
-    if (res.status === 405 || res.status === 403 || res.status === 501) {
-      res = await fetch(url, { method: 'GET', headers: { Range: 'bytes=0-0', 'User-Agent': ua }, redirect: 'follow', signal: ac.signal, cache: 'no-store' });
-    }
-    try { await res.body?.cancel(); } catch { /* noop */ }
-    return { id: bk.id, status: res.status, state: res.status >= 400 ? 'dead' : 'ok' };
-  } catch (e) {
-    return { id: bk.id, status: 0, state: 'error' };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function handleCheckLinks(ctx, b) {
-  const denied = requireAdmin(ctx);
-  if (denied) return denied;
-  const ids = Array.isArray(b.ids) ? b.ids.map(Number).filter(Boolean) : [];
-  const pool = ids.length
-    ? ctx.data.bookmarks.filter(x => ids.includes(x.id) && x.kind !== 'script')
-    : ctx.data.bookmarks.filter(x => !x.archived && !x.trashed && x.kind !== 'script');
-  const targets = pool.slice(0, CHECK_BATCH_LIMIT);
-  const results = [];
-  for (let i = 0; i < targets.length; i += CHECK_CONCURRENCY) {
-    const part = await Promise.all(targets.slice(i, i + CHECK_CONCURRENCY).map(probeLink));
-    results.push(...part);
-  }
-  // 体检结果一次性写回（手动触发，写入频率低）；写回失败不应让已得出的检测结果整批报 500。
-  const now = new Date().toISOString();
-  const map = new Map(results.map(r => [r.id, r]));
-  for (const bk of ctx.data.bookmarks) {
-    const r = map.get(bk.id);
-    if (r) { bk.link_status = r.state; bk.link_checked_at = now; }
-  }
-  let warning = '';
-  try { await saveData(ctx); } catch (e) { warning = '检测结果未能写回 WebDAV'; }
-  const dead = results.filter(r => r.state === 'dead' || r.state === 'error').length;
-  return json({ ok: true, checked: results.length, dead, results, remaining: pool.length - targets.length, warning });
-}
-
-// 记录访问：公开接口（访客点击也要计数），仅累加计数，不写任何可读内容。
-// 支持 {id, n} 单条累加；一次请求一条，前端已做节流合并。
-// 访问计数：一次请求合并多条，避免前端按 id 并发 N 个写请求
-// （每个写请求原本都要 fresh GET + PUT 两次 WebDAV 往返，且被全局串行队列排队）。
-async function handleTrackVisit(ctx, b) {
-  const raw = Array.isArray(b.items) ? b.items : [{ id: b.id, n: b.n }];
-  const updates = new Map();
-  for (const it of raw.slice(0, 200)) {
-    const id = Number(it?.id || 0);
-    if (!id) continue;
-    const n = Math.min(100, Math.max(1, Math.floor(Number(it.n) || 1)));
-    updates.set(id, Math.min(100, (updates.get(id) || 0) + n));
-  }
-  if (!updates.size) return json({ ok: true, updated: 0 });
-  let updated = 0;
-  const now = new Date().toISOString();
-  for (const [id, n] of updates) {
-    const bk = ctx.data.bookmarks.find(x => x.id === id && !x.trashed && !x.archived);
-    if (!bk) continue;
-    bk.visit_count = (Number(bk.visit_count) || 0) + n;
-    bk.last_visited = now;
-    updated++;
-  }
-  if (updated) await saveData(ctx);
-  return json({ ok: true, updated });
-}
-
 function urlKey(raw) {
   let s = String(raw || '').toLowerCase().trim();
   s = s.replace(/^https?:\/\//, '').replace(/^www\./, '');
@@ -1265,19 +1184,33 @@ async function handleDedupe(ctx, b) {
   const keeper = ctx.data.bookmarks.find(x => x.id === keep);
   if (!keeper || !ids.length) return fail('参数错误');
   keeper.tag_ids = [...new Set([...(keeper.tag_ids || []), ...ctx.data.bookmarks.filter(x => ids.includes(x.id)).flatMap(x => x.tag_ids || [])])];
-  keeper.visit_count = (Number(keeper.visit_count) || 0) + ctx.data.bookmarks.filter(x => ids.includes(x.id)).reduce((n, x) => n + (Number(x.visit_count) || 0), 0);
   ctx.data.bookmarks = ctx.data.bookmarks.filter(x => !ids.includes(x.id));
   ctx.data.permissions = ctx.data.permissions.filter(p => !(p.target_type === 'bookmark' && ids.includes(Number(p.target_id))));
   await saveData(ctx);
   return json({ ok: true, removed: ids.length });
 }
 
-// 重排序 / 移动到文件夹：接收 [{id, sort_order, folder_id?}]。
+// 重排序 / 移动到文件夹：接收 {kind, items:[{id, sort_order, folder_id?}]}。
+// kind=folder|tag 时用于文件夹 / 标签的手动排序；默认 bookmark 保持原行为（兼容拖拽排序与拖到文件夹）。
 async function handleReorder(ctx, b) {
   const denied = requireAdmin(ctx);
   if (denied) return denied;
+  const kind = String(b.kind || 'bookmark');
   const items = Array.isArray(b.items) ? b.items : [];
   if (!items.length) return fail('参数错误');
+  if (kind === 'folder' || kind === 'tag') {
+    const list = kind === 'folder' ? ctx.data.folders : ctx.data.tags;
+    let affected = 0;
+    for (const it of items.slice(0, 1000)) {
+      const entry = list.find(x => x.id === Number(it.id));
+      if (!entry || !Object.prototype.hasOwnProperty.call(it, 'sort_order')) continue;
+      entry.sort_order = clampInt(it.sort_order, 0, 9999, 0);
+      affected++;
+    }
+    if (affected) await saveData(ctx);
+    return json({ ok: true, affected });
+  }
+  if (kind !== 'bookmark') return fail('无效的分类类型');
   for (const it of items) {
     const bk = ctx.data.bookmarks.find(x => x.id === Number(it.id));
     if (!bk) continue;
@@ -1387,8 +1320,6 @@ const routes = [
   ['POST', '/admin/import-scripts', handleImportScripts],
   ['GET', '/admin/export', handleExport],
   ['POST', '/admin/fetch-meta', handleFetchMeta],
-  ['POST', '/admin/check-links', handleCheckLinks],
-  ['POST', '/admin/track-visit', handleTrackVisit],
   ['GET', '/admin/duplicates', handleDuplicates],
   ['POST', '/admin/dedupe', handleDedupe],
   ['POST', '/admin/reorder', handleReorder],
@@ -1419,7 +1350,7 @@ export async function onRequest(context) {
     if (!route) return fail('接口不存在：' + method + ' ' + path, 404, 'NOT_FOUND');
     const payload = method === 'POST' ? await body(request) : {};
     // 会写库的路由必须基于 WebDAV 最新数据操作，避免多 isolate 下用陈旧缓存覆盖他人写入。
-    const WRITE_ROUTES = new Set(['/admin/mutate', '/admin/settings', '/admin/permission', '/admin/access-save', '/admin/bulk', '/admin/import', '/admin/import-scripts', '/admin/check-links', '/admin/track-visit', '/admin/dedupe', '/admin/reorder', '/admin/backup-create', '/admin/backup-restore']);
+    const WRITE_ROUTES = new Set(['/admin/mutate', '/admin/settings', '/admin/permission', '/admin/access-save', '/admin/bulk', '/admin/import', '/admin/import-scripts', '/admin/dedupe', '/admin/reorder', '/admin/backup-create', '/admin/backup-restore']);
     const needFresh = method === 'POST' && WRITE_ROUTES.has(path);
     const run = async () => {
       const ctx = await buildContext(env, request, needFresh);
