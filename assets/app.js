@@ -15,8 +15,6 @@
       // ---------- 基础状态 ----------
       booting: true,
       siteName: '书签库',
-      ownerName: '站长',
-      avatar: '',
       isAdmin: false,
       sidebarOpen: false,
       view: 'all',
@@ -114,7 +112,7 @@
         { key: 'backup', label: '备份与恢复', icon: 'archive-restore' },
         { key: 'site', label: '站点设置', icon: 'palette' }
       ],
-      settingsForm: { site_name: '', owner_name: '', owner_avatar: '', access_mode: 'hybrid', global_guest_password: '', favicon_mode: 'large' },
+      settingsForm: { site_name: '', access_mode: 'hybrid', global_guest_password: '', favicon_mode: 'large' },
       settingsSaved: false,
       saving: false,
       accessBusy: false,
@@ -362,8 +360,6 @@
           me = r.me || {};
           this.isAdmin = !!me.admin;
           this.siteName = (me.site && me.site.name) || this.siteName;
-          this.ownerName = (me.site && me.site.owner) || this.ownerName;
-          this.avatar = (me.site && me.site.avatar) || '';
           // 会话级解锁：Cookie 是会话级的，但同一浏览器新开标签会继承它。
           // 用 sessionStorage（每个标签独立）判定——新标签无标记则主动撤销解锁态，强制重新验证。
           var unlocks = (me && me.unlocks) || [];
@@ -419,15 +415,11 @@
         this.siteSettings = d.settings || {};
         var s = d.settings || {};
         this.siteName = s.name || s.site_name || this.siteName;
-        this.ownerName = s.owner || s.owner_name || this.ownerName;
-        this.avatar = s.avatar || s.owner_avatar || '';
         if (typeof document !== 'undefined') document.title = (this.siteName || '书签库') + ' · 书签库';
 
         if (this.isAdmin) {
           this.settingsForm = {
             site_name: s.site_name || s.name || '',
-            owner_name: s.owner_name || s.owner || '',
-            owner_avatar: s.owner_avatar || s.avatar || '',
             access_mode: s.access_mode || 'hybrid',
             global_guest_password: '',
             favicon_mode: s.favicon_mode || 'large'
@@ -451,8 +443,7 @@
       _accessSnapshot() {
         var f = this.settingsForm;
         return JSON.stringify({
-          site_name: f.site_name, owner_name: f.owner_name, owner_avatar: f.owner_avatar,
-          access_mode: f.access_mode, favicon_mode: f.favicon_mode
+          site_name: f.site_name, access_mode: f.access_mode, favicon_mode: f.favicon_mode
         });
       },
       get accessDirty() {
@@ -1464,14 +1455,10 @@
           // 直接本地同步，避免再次请求 /auth/me + /admin/all 造成多余 WebDAV 往返
           this.siteSettings = Object.assign({}, this.siteSettings, {
             site_name: this.settingsForm.site_name,
-            owner_name: this.settingsForm.owner_name,
-            owner_avatar: this.settingsForm.owner_avatar,
             access_mode: this.settingsForm.access_mode,
             favicon_mode: this.settingsForm.favicon_mode
           });
           this.siteName = this.settingsForm.site_name || this.siteName;
-          this.ownerName = this.settingsForm.owner_name || this.ownerName;
-          this.avatar = this.settingsForm.owner_avatar || this.avatar;
           this._accessBaseline = this._accessSnapshot();
           this.settingsSaved = true;
           this.toastMsg('✓ 设置已保存');
@@ -1519,14 +1506,10 @@
           if (settings) {
             this.siteSettings = Object.assign({}, this.siteSettings, {
               site_name: this.settingsForm.site_name,
-              owner_name: this.settingsForm.owner_name,
-              owner_avatar: this.settingsForm.owner_avatar,
               access_mode: this.settingsForm.access_mode,
               favicon_mode: this.settingsForm.favicon_mode
             });
             this.siteName = this.settingsForm.site_name || this.siteName;
-            this.ownerName = this.settingsForm.owner_name || this.ownerName;
-            this.avatar = this.settingsForm.owner_avatar || this.avatar;
             this.settingsForm.global_guest_password = '';
           }
           this._accessBaseline = this._accessSnapshot();
