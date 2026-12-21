@@ -3,6 +3,11 @@
 :root { color-scheme: light; }
 html, body { height: 100%; }
 [x-cloak] { display: none !important; }
+/* 仅屏幕阅读器可见：隐藏原生 file input 但保留可点击性（Tailwind CDN 兜底） */
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border-width: 0;
+}
 
 /* 细滚动条 */
 .sidebar-scroll { scrollbar-width: thin; scrollbar-color: #D8D8DC transparent; }

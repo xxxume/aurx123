@@ -353,15 +353,15 @@
 
   <!-- ============ 批量操作悬浮栏 ============ -->
   <template x-if="selected.length>0">
-    <div class="fixed bottom-6 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-xl border border-gray-200 bg-white px-4 py-2.5 shadow-xl" x-transition>
+    <div class="fixed bottom-6 left-1/2 z-[75] flex -translate-x-1/2 items-center gap-3 rounded-xl border border-gray-200 bg-white px-4 py-2.5 shadow-xl dark:border-gray-700 dark:bg-gray-800" x-transition>
       <span class="text-xs font-medium text-gray-700 dark:text-gray-200">已选 <span class="font-mono text-[#3B49DF]" x-text="selected.length"></span> 项</span>
-      <button @click="selectAllVisible()" class="rounded-lg px-2 py-1.5 text-xs text-[#3B49DF] hover:bg-[#E6E8F8] dark:hover:bg-gray-800">全选当前</button>
+      <button @click="selectAllVisible()" class="rounded-lg px-2 py-1.5 text-xs text-[#3B49DF] hover:bg-[#E6E8F8] dark:hover:bg-gray-700">全选当前</button>
       <div class="h-5 w-px bg-gray-200 dark:bg-gray-700"></div>
-      <button @click="bulkAction('permission')" class="rounded-lg px-2.5 py-1.5 text-xs text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800">改权限</button>
-      <button @click="bulkAction('move')" class="rounded-lg px-2.5 py-1.5 text-xs text-gray-600 hover:bg-gray-100">移动</button>
-      <button @click="bulkAction('archive')" class="rounded-lg px-2.5 py-1.5 text-xs text-gray-600 hover:bg-gray-100">归档</button>
-      <button @click="bulkAction('delete')" class="rounded-lg px-2.5 py-1.5 text-xs text-red-600 hover:bg-red-50">删除</button>
-      <button @click="selected=[]" class="rounded-lg p-1 text-gray-400 hover:bg-gray-100"><i data-lucide="x" class="h-3.5 w-3.5"></i></button>
+      <button @click="bulkAction('permission')" class="rounded-lg px-2.5 py-1.5 text-xs text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700">改权限</button>
+      <button @click="bulkAction('move')" class="rounded-lg px-2.5 py-1.5 text-xs text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700">移动</button>
+      <button @click="bulkAction('archive')" class="rounded-lg px-2.5 py-1.5 text-xs text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700">归档</button>
+      <button @click="bulkAction('delete')" class="rounded-lg px-2.5 py-1.5 text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30">删除</button>
+      <button @click="selected=[]" class="rounded-lg p-1 text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700"><i data-lucide="x" class="h-3.5 w-3.5"></i></button>
     </div>
   </template>
 
@@ -428,6 +428,24 @@
           </template>
           <div class="flex justify-end gap-2"><button type="button" @click="simpleDialog=false" class="rounded-lg px-4 py-2 text-sm text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800">取消</button><button type="submit" class="rounded-lg bg-[#3B49DF] px-4 py-2 text-sm font-medium text-white" x-text="simpleEditingId?'保存':'创建'"></button></div>
         </form>
+      </div>
+    </div>
+  </template>
+
+  <!-- ============ 通用确认弹窗（替代原生 confirm） ============ -->
+  <template x-if="confirmState">
+    <div class="fixed inset-0 z-[96] flex items-center justify-center bg-black/30 p-4 backdrop-blur-sm" @click.self="resolveConfirm(false)">
+      <div class="w-full max-w-[360px] rounded-2xl border border-gray-200 bg-white p-6 shadow-xl dark:border-gray-700 dark:bg-gray-900">
+        <div class="mb-4 flex items-start gap-3">
+          <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full" :class="confirmState.danger ? 'bg-red-50 text-red-600 dark:bg-red-900/30 dark:text-red-400' : 'bg-[#E6E8F8] text-[#3B49DF] dark:bg-[#3B49DF]/20 dark:text-[#9AA6FF]'">
+            <i data-lucide="alert-triangle" class="h-4.5 w-4.5"></i>
+          </div>
+          <p class="pt-1 text-[13px] leading-relaxed text-gray-700 dark:text-gray-200" x-text="confirmState.message"></p>
+        </div>
+        <div class="flex justify-end gap-2">
+          <button @click="resolveConfirm(false)" class="rounded-lg px-4 py-2 text-sm text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800">取消</button>
+          <button @click="resolveConfirm(true)" class="rounded-lg px-4 py-2 text-sm font-medium text-white shadow-sm" :class="confirmState.danger ? 'bg-red-600 hover:bg-red-700' : 'bg-[#3B49DF] hover:bg-[#2f3bc4]'">确定</button>
+        </div>
       </div>
     </div>
   </template>
@@ -570,8 +588,8 @@
                           <tr class="border-t border-[#F2F2F2]">
                             <td class="px-3 py-2 font-medium text-gray-700" x-text="row.name"></td>
                             <td class="px-3 py-2 text-gray-400" x-text="row.type==='folder'?'文件夹':'标签'"></td>
-                            <td class="px-3 py-2"><select :value="row.visibility" @change="setPermField(row,'visibility',$event.target.value)" class="rounded-md border border-gray-200 px-2 py-1 text-[11px]"><option value="public">公开</option><option value="global_password">全局访客密码</option><option value="independent">独立密码</option><option value="admin_only">仅管理员</option></select></td>
-                            <td class="px-3 py-2"><input :value="row.password||''" @input="setPermField(row,'password',$event.target.value)" :disabled="row.visibility!=='independent'" type="text" placeholder="—" class="w-28 rounded-md border border-gray-200 px-2 py-1 text-[11px] disabled:bg-gray-50 disabled:text-gray-300" /></td>
+                            <td class="px-3 py-2"><select :value="row.visibility" @change="setPermField(row,'visibility',$event.target.value)" class="cursor-pointer rounded-md border border-gray-200 bg-white px-2 py-1 text-[11px] text-gray-700 outline-none transition focus:border-[#3B49DF] focus:ring-2 focus:ring-[#3B49DF]/10 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"><option value="public">公开</option><option value="global_password">全局访客密码</option><option value="independent">独立密码</option><option value="admin_only">仅管理员</option></select></td>
+                            <td class="px-3 py-2"><input :value="row.password||''" @input="setPermField(row,'password',$event.target.value)" :disabled="row.visibility!=='independent'" type="text" placeholder="—" class="w-28 rounded-md border border-gray-200 bg-white px-2 py-1 text-[11px] text-gray-700 outline-none transition focus:border-[#3B49DF] focus:ring-2 focus:ring-[#3B49DF]/10 disabled:bg-gray-50 disabled:text-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:disabled:bg-gray-900" /></td>
                             <td class="px-3 py-2"><button @click="savePermission(row)" :disabled="saving" class="rounded-md bg-[#3B49DF] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2f3bc4] disabled:opacity-60 disabled:cursor-not-allowed" x-text="savingPermId===row.type+':'+row.id?'…':'应用'">应用</button></td>
                           </tr>
                         </template>
@@ -628,9 +646,14 @@
                   <h2 class="card-title">导入书签</h2>
                   <p class="mt-2 text-[11.5px] leading-relaxed text-gray-500">支持 Chrome / Edge 导出的 <b class="font-medium text-gray-700">bookmarks.html</b>、原生 <b class="font-medium text-gray-700">书签 JSON</b> 与本系统快照。开启「保留文件夹结构」后，会<b class="font-medium text-[#3B49DF]">自动按浏览器原目录层级建好文件夹并归类</b>，无需逐个手动分类。</p>
                   <label class="mt-3 flex cursor-pointer items-center gap-2 text-[11.5px] text-gray-600"><input type="checkbox" x-model="preserveFolders" class="accent-[#3B49DF]" /> 保留浏览器原文件夹结构（推荐）</label>
-                  <div class="mt-3 rounded-xl border border-dashed border-gray-300 p-4 text-center">
+                  <div class="mt-3 rounded-xl border border-dashed border-gray-300 p-4 text-center dark:border-gray-700">
                     <i data-lucide="upload" class="mx-auto mb-2 h-5 w-5 text-gray-400"></i>
-                    <input type="file" accept=".html,.json" @change="onImportFile($event)" class="mx-auto block w-full max-w-[260px] text-[10px] text-gray-400" />
+                    <label class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[#3B49DF] bg-[#3B49DF] px-3.5 py-2 text-[11px] font-medium text-white shadow-sm transition hover:bg-[#2f3bc4]">
+                      <i data-lucide="file-up" class="h-3.5 w-3.5"></i>
+                      <span x-text="importFileName || '选择文件'"></span>
+                      <input type="file" accept=".html,.json" @change="onImportFile($event)" class="sr-only" />
+                    </label>
+                    <p class="mt-2 text-[10px] text-gray-400">支持 bookmarks.html / JSON</p>
                   </div>
                   <p x-show="importMsg" x-text="importMsg" class="mt-3 text-[11px] text-gray-500"></p>
                 </div>
@@ -645,10 +668,10 @@
                   <div class="flex items-center justify-between"><h2 class="card-title">全部书签</h2><span class="text-[11px] text-gray-400" x-text="allBookmarks.length+' 条'"></span></div>
                   <div class="mt-3 max-h-[360px] overflow-y-auto rounded-lg border border-[#EAEAEA]">
                     <table class="w-full text-left text-[11.5px]">
-                      <thead class="sticky top-0 bg-gray-50 text-gray-500"><tr><th class="w-10 px-3 py-2"><input type="checkbox" @change="toggleSelectAll($event)" class="accent-[#3B49DF]" /></th><th class="px-3 py-2 font-medium">标题</th><th class="px-3 py-2 font-medium">域名</th><th class="px-3 py-2 font-medium">文件夹</th></tr></thead>
+                      <thead class="sticky top-0 bg-gray-50 text-gray-500 dark:bg-gray-800"><tr><th class="w-10 px-3 py-2"><input type="checkbox" :checked="allBookmarks.length>0 && selected.length===allBookmarks.length" @change="toggleSelectAll($event, allBookmarks)" class="accent-[#3B49DF]" /></th><th class="px-3 py-2 font-medium">标题</th><th class="px-3 py-2 font-medium">域名</th><th class="px-3 py-2 font-medium">文件夹</th></tr></thead>
                       <tbody>
                         <template x-for="b in allBookmarks" :key="b.id">
-                          <tr class="border-t border-[#F2F2F2] hover:bg-gray-50"><td class="px-3 py-2"><input type="checkbox" :checked="selected.includes(b.id)" @change="toggleSelect(b.id)" class="accent-[#3B49DF]" /></td><td class="px-3 py-2 font-medium text-gray-700" x-text="b.title"></td><td class="px-3 py-2 text-gray-400" x-text="b.domain"></td><td class="px-3 py-2 text-gray-400" x-text="folderName(b.folder_id)"></td></tr>
+                          <tr class="border-t border-[#F2F2F2] hover:bg-gray-50 dark:border-gray-800 dark:hover:bg-gray-800/60"><td class="px-3 py-2"><input type="checkbox" :checked="selected.includes(b.id)" @change="toggleSelect(b.id, $event, allBookmarks)" class="accent-[#3B49DF]" /></td><td class="px-3 py-2 font-medium text-gray-700 dark:text-gray-200" x-text="b.title"></td><td class="px-3 py-2 text-gray-400" x-text="b.domain"></td><td class="px-3 py-2 text-gray-400" x-text="folderName(b.folder_id)"></td></tr>
                         </template>
                       </tbody>
                     </table>
@@ -657,7 +680,7 @@
                 <div class="card">
                   <h2 class="card-title">导入与导出</h2>
                   <div class="mt-3 grid grid-cols-2 gap-3">
-                    <div class="rounded-xl border border-dashed border-gray-300 p-4 text-center"><i data-lucide="upload" class="mx-auto mb-2 h-5 w-5 text-gray-400"></i><p class="mb-2 text-[11px] text-gray-500">导入 bookmarks.html / JSON</p><input type="file" accept=".html,.json" @change="onImportFile($event)" class="mx-auto block w-full max-w-[220px] text-[10px] text-gray-400" /><label class="mt-2 flex cursor-pointer items-center justify-center gap-1.5 text-[10px] text-gray-500"><input type="checkbox" x-model="preserveFolders" class="accent-[#3B49DF]" /> 保留原文件夹层级</label></div>
+                    <div class="rounded-xl border border-dashed border-gray-300 p-4 text-center dark:border-gray-700"><i data-lucide="upload" class="mx-auto mb-2 h-5 w-5 text-gray-400"></i><p class="mb-2 text-[11px] text-gray-500 dark:text-gray-400">导入 bookmarks.html / JSON</p><label class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[#3B49DF] bg-[#3B49DF] px-3.5 py-2 text-[11px] font-medium text-white shadow-sm transition hover:bg-[#2f3bc4]"><i data-lucide="file-up" class="h-3.5 w-3.5"></i><span x-text="importFileName || '选择文件'"></span><input type="file" accept=".html,.json" @change="onImportFile($event)" class="sr-only" /></label><label class="mt-2.5 flex cursor-pointer items-center justify-center gap-1.5 text-[10px] text-gray-500 dark:text-gray-400"><input type="checkbox" x-model="preserveFolders" class="accent-[#3B49DF]" /> 保留原文件夹层级</label></div>
                     <div class="rounded-xl border border-dashed border-gray-300 p-4 text-center"><i data-lucide="download" class="mx-auto mb-2 h-5 w-5 text-gray-400"></i><p class="mb-2 text-[11px] text-gray-500">导出完整 JSON 快照</p><button @click="exportData()" class="rounded-lg border border-gray-200 px-3 py-1.5 text-[11px] font-medium text-gray-600 hover:bg-gray-50">导出备份</button></div>
                   </div>
                   <p x-show="importMsg" x-text="importMsg" class="mt-3 text-[11px] text-gray-500"></p>

@@ -121,7 +121,11 @@
       davMsg: '',
       davMsgOk: true,
       importMsg: '',
+      importFileName: '',
       preserveFolders: true,
+
+      // 自定义确认弹窗（替代原生 confirm）
+      confirmState: null,
 
       // ---------- 扩展功能状态 ----------
       // 链接体检
@@ -171,6 +175,7 @@
             else if (e.key === 'Enter') { e.preventDefault(); self.cmdRun(); }
           }
           if (e.key === 'Escape') {
+            if (self.confirmState) { self.resolveConfirm(false); return; }
             self.showLogin = false; self.bookmarkDialog = false;
             self.simpleDialog = null; self.lockedTarget = null; self.cmdOpen = false;
           }
@@ -235,6 +240,20 @@
         clearTimeout(this._toastTimer);
         var self = this;
         this._toastTimer = setTimeout(function () { self.toast = ''; }, 2600);
+      },
+
+      // 自定义确认弹窗：返回 Promise<boolean>，替代丑陋的原生 confirm
+      askConfirm(message, opts) {
+        var self = this;
+        opts = opts || {};
+        return new Promise(function (resolve) {
+          self.confirmState = { message: message, danger: !!opts.danger, resolve: resolve };
+        });
+      },
+      resolveConfirm(yes) {
+        var s = this.confirmState;
+        this.confirmState = null;
+        if (s && typeof s.resolve === 'function') s.resolve(!!yes);
       },
 
       // ---------- API ----------
@@ -526,11 +545,11 @@
         }
         return out;
       },
-      toggleSelect(id, e) {
-        var self = this;
-        // Shift 连选：以上次点击项为锚点，按当前可见顺序批量选中区间
+      toggleSelect(id, e, list) {
+        var source = list || this.visibleList;
+        // Shift 连选：以上次点击项为锚点，按当前列表顺序批量选中区间
         if (e && e.shiftKey && this._lastSelectId != null) {
-          var ids = this.visibleList.map(function (b) { return b.id; });
+          var ids = source.map(function (b) { return b.id; });
           var a = ids.indexOf(this._lastSelectId), z = ids.indexOf(id);
           if (a >= 0 && z >= 0) {
             var lo = Math.min(a, z), hi = Math.max(a, z);
@@ -544,9 +563,10 @@
         if (i >= 0) this.selected.splice(i, 1); else this.selected.push(id);
         this._lastSelectId = id;
       },
-      toggleSelectAll(e) {
+      toggleSelectAll(e, list) {
         var checked = e.target.checked;
-        this.selected = checked ? this.visibleList.map(function (b) { return b.id; }) : [];
+        var source = list || this.visibleList;
+        this.selected = checked ? source.map(function (b) { return b.id; }) : [];
         this._lastSelectId = null;
       },
       // 悬浮栏「全选当前」：把当前视图可见项全部纳入选择
@@ -713,7 +733,7 @@
         } catch (e) { this.toastMsg('复制失败，请手动选中'); }
       },
       async removeBookmark(b) {
-        if (!window.confirm('确定删除「' + b.title + '」？将移入回收站。')) return;
+        if (!await this.askConfirm('确定删除「' + b.title + '」？将移入回收站。', { danger: true })) return;
         try {
           await this.api('/admin/mutate', { method: 'POST', body: { op: 'delete', kind: 'bookmark', data: { id: b.id } } });
           await this.loadData();
@@ -806,7 +826,7 @@
       },
       async mergeGroup(group) {
         if (this.dupBusy) return;
-        if (!window.confirm('保留第一条，合并其余 ' + (group.count - 1) + ' 条重复书签？标签与访问数会合并。')) return;
+        if (!await this.askConfirm('保留第一条，合并其余 ' + (group.count - 1) + ' 条重复书签？标签与访问数会合并。')) return;
         this.dupBusy = true;
         try {
           var ids = group.items.map(function (x) { return x.id; });
@@ -840,7 +860,7 @@
       },
       async restoreBackup(item) {
         if (this.restoreBusy) return;
-        if (!window.confirm('确定恢复到此备份？当前数据会被覆盖（建议先创建一份备份）。')) return;
+        if (!await this.askConfirm('确定恢复到此备份？当前数据会被覆盖（建议先创建一份备份）。', { danger: true })) return;
         this.restoreBusy = true;
         try {
           var r = await this.api('/admin/backup-restore', { method: 'POST', body: { id: item.id } });
@@ -1182,6 +1202,8 @@
       async onImportFile(e) {
         var file = e.target.files && e.target.files[0];
         if (!file) return;
+        this.importMsg = '正在导入 ' + file.name + ' …';
+        this.importFileName = file.name;
         try {
           var text = await file.text();
           var format = /\.json$/i.test(file.name) ? 'json' : 'html';
