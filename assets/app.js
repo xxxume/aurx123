@@ -2,8 +2,9 @@
 (function () {
   'use strict';
 
+  // 默认占位图标与侧栏品牌 logo / 站点 favicon 完全一致：紫色圆角方块 + 白色书签
   var DEFAULT_FAVICON = 'data:image/svg+xml,' + encodeURIComponent(
-    '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="%239CA3AF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>'
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#3B49DF"/><g transform="translate(4 4)"><path d="M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g></svg>'
   );
 
   function app() {
@@ -634,15 +635,38 @@
         if (/^\/\//.test(s)) return 'https:' + s;
         return 'https://' + s.replace(/^\/+/, '');
       },
+      // 站点 origin：优先用书签 URL 推导，其次用后端下发的 domain
+      _siteOrigin(b) {
+        try {
+          var u = new URL(b.url || '');
+          if (/^https?:$/.test(u.protocol)) return u.origin;
+        } catch (e) { /* noop */ }
+        return b && b.domain ? 'https://' + b.domain : '';
+      },
       favicon(b) {
-        var f = String(b.favicon || '');
+        var f = String((b && b.favicon) || '').trim();
         if (/^https?:\/\//i.test(f) || /^data:image\//i.test(f)) return f;
-        if (b.domain) return 'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(b.domain) + '&sz=64';
-        return DEFAULT_FAVICON;
+        var origin = this._siteOrigin(b);
+        // 相对路径 / 协议相对 URL 也补全，避免历史上被直接忽略
+        if (f && origin) {
+          if (/^\/\//.test(f)) return 'https:' + f;
+          if (/^\//.test(f)) return origin + f;
+          if (!/^[a-z][a-z0-9+.-]*:/i.test(f)) return origin + '/' + f;
+        }
+        // 不再依赖 Google s2 服务（国内不可达），直接取站点根 favicon.ico
+        return origin ? origin + '/favicon.ico' : DEFAULT_FAVICON;
       },
       onFaviconError(e, b) {
-        e.target.onerror = null;
-        e.target.src = DEFAULT_FAVICON;
+        var el = e.target;
+        var origin = this._siteOrigin(b);
+        var fallback = origin ? origin + '/favicon.ico' : '';
+        // 第一次失败先试站点根 favicon.ico，保留 onerror 供最后一次回退到 logo
+        if (fallback && String(el.src).indexOf(fallback) === -1) {
+          el.src = fallback;
+          return;
+        }
+        el.onerror = null;
+        el.src = DEFAULT_FAVICON;
       },
       tagColor(id) { var t = this.tags.find(function (x) { return x.id === id; }); return t ? t.color : '#3B49DF'; },
       tagName(id) { var t = this.tags.find(function (x) { return x.id === id; }); return t ? t.name : ''; },
