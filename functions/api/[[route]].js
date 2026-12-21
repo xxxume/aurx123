@@ -66,6 +66,16 @@ async function body(request) {
 function domainOf(url) {
   try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; }
 }
+// 统一 URL 规范化：拦截 javascript:/data: 等危险协议，为无协议链接补全 https://。
+// 与前端 safeUrl 保持一致，避免历史数据点击跳回本站。
+function normalizeUrl(raw) {
+  let s = String(raw == null ? '' : raw).trim();
+  if (!s) return '';
+  if (/^(javascript|data|vbscript|file|blob):/i.test(s)) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  if (/^\/\//.test(s)) return 'https:' + s;
+  return 'https://' + s.replace(/^\/+/, '');
+}
 function clampInt(v, min, max, fallback) {
   const n = parseInt(v, 10);
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
@@ -591,9 +601,12 @@ async function handleMutate(ctx, b) {
 
   let targetId = id;
   if (kind === 'bookmark') {
+    // 统一规范化：无协议自动补 https://，危险协议拒绝；与前端 safeUrl 保持一致。
+    const normalizedUrl = normalizeUrl(data.url).slice(0, 2000);
+    if (!normalizedUrl) return fail('链接无效或协议不被允许');
     const fields = {
       title: String(data.title || '').slice(0, 300),
-      url: String(data.url || '').slice(0, 2000),
+      url: normalizedUrl,
       description: String(data.description || '').slice(0, 1000),
       favicon: String(data.favicon || '').slice(0, 500),
       folder_id: data.folder_id ? Number(data.folder_id) : null,
@@ -602,9 +615,7 @@ async function handleMutate(ctx, b) {
       archived: data.archived ? 1 : 0,
       trashed: data.trashed ? 1 : 0
     };
-    if (!fields.title || !fields.url) return fail('标题与链接不能为空');
-    // 仅允许 http(s) 协议，防止 javascript:/data: 等 URL 在前端 <a href> 中触发 XSS
-    if (!/^https?:\/\//i.test(fields.url)) return fail('链接必须以 http:// 或 https:// 开头');
+    if (!fields.title) return fail('标题不能为空');
     const wanted = Array.isArray(data.tag_ids) ? data.tag_ids.map(Number).filter(Boolean) : [];
     if (targetId) {
       const bk = d.bookmarks.find(x => x.id === targetId);
@@ -878,7 +889,12 @@ async function handleImport(ctx, b) {
       }
     } else return fail('无法识别的 JSON 结构');
   }
-  items = items.filter(i => i && i.url && /^https?:\/\//i.test(String(i.url))).slice(0, 5000);
+  // 导入同样补全协议：Chrome/旧版备份里可能存在无协议链接，直接过滤会静默丢失。
+  items = items.map(i => {
+    if (!i || !i.url) return null;
+    const url = normalizeUrl(i.url);
+    return url ? { ...i, url } : null;
+  }).filter(Boolean).slice(0, 5000);
   if (!items.length) return fail('未解析到有效书签');
   const now = new Date().toISOString();
   const foldersBefore = ctx.data.folders.length;

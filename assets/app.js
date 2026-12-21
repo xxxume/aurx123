@@ -392,10 +392,16 @@
       },
 
       // ---------- 展示辅助 ----------
-      // 纵深防御：即使历史数据里混入 javascript:/data: 链接，也不交给 <a href> 执行。
+      // 纵深防御：拦截 javascript:/data:/vbscript: 等危险协议，避免 XSS；
+      // 兼容历史数据中不带协议的链接（如 www.example.com），自动补全 https://，
+      // 否则会被浏览器当成相对路径，点击后跳回本站。
       safeUrl(u) {
-        var s = String(u || '');
-        return /^https?:\/\//i.test(s) ? s : '#';
+        var s = String(u == null ? '' : u).trim();
+        if (!s) return '#';
+        if (/^(javascript|data|vbscript|file|blob):/i.test(s)) return '#';
+        if (/^https?:\/\//i.test(s)) return s;
+        if (/^\/\//.test(s)) return 'https:' + s;
+        return 'https://' + s.replace(/^\/+/, '');
       },
       favicon(b) {
         var f = String(b.favicon || '');
