@@ -1023,6 +1023,50 @@ async function handleImport(ctx, b) {
   return json({ ok: true, imported, folders: ctx.data.folders.length - foldersBefore, duplicates: items.length - imported });
 }
 
+// 批量导入脚本收藏：每条含标题 / 脚本文本 / 描述与用法说明 / 语言标记。
+// 脚本只作为纯文本保存，绝不执行；按 code 去重，一次 WebDAV 写入。
+const SCRIPT_IMPORT_LIMIT = 500;
+async function handleImportScripts(ctx, b) {
+  const denied = requireAdmin(ctx);
+  if (denied) return denied;
+  const raw = Array.isArray(b.items) ? b.items.slice(0, SCRIPT_IMPORT_LIMIT) : [];
+  if (!raw.length) return fail('没有可导入的脚本');
+  const folderId = b.folder_id ? Number(b.folder_id) : null;
+  const safeFolder = folderId && ctx.data.folders.some(f => Number(f.id) === folderId) ? folderId : null;
+  const validTags = Array.isArray(b.tag_ids)
+    ? b.tag_ids.map(Number).filter(id => ctx.data.tags.some(t => Number(t.id) === id)).slice(0, 20)
+    : [];
+  const defaultLang = ['bash', 'sh', 'zsh', 'python', 'shell', 'text'].includes(String(b.lang || '')) ? String(b.lang) : 'bash';
+  const norm = s => String(s || '').replace(/\r\n/g, '\n').trim();
+  const seen = new Set(ctx.data.bookmarks.filter(x => x.kind === 'script').map(x => norm(x.code)));
+  const now = new Date().toISOString();
+  let imported = 0, duplicates = 0, skipped = 0;
+  for (const it of raw) {
+    if (!it || typeof it !== 'object') { skipped++; continue; }
+    const title = String(it.title || '').trim().slice(0, 300);
+    const code = norm(it.code).slice(0, 20000);
+    if (!title || !code) { skipped++; continue; }
+    const key = norm(code);
+    if (seen.has(key)) { duplicates++; continue; }
+    seen.add(key);
+    const langRaw = String(it.lang || '').trim().slice(0, 30);
+    const lang = /^[a-zA-Z0-9+#_-]{1,30}$/.test(langRaw) ? langRaw : defaultLang;
+    ctx.data.bookmarks.push({
+      id: nextId(ctx, 'bookmark'),
+      title, url: '', kind: 'script', code,
+      lang, description: String(it.description || '').trim().slice(0, 1000),
+      favicon: '', folder_id: safeFolder, tag_ids: validTags.slice(),
+      starred: 0, pinned: 0, archived: 0, trashed: 0, read_later: 0,
+      visit_count: 0, last_visited: '', sort_order: 0,
+      link_status: '', link_checked_at: '',
+      created_at: now, updated_at: now
+    });
+    imported++;
+  }
+  await saveData(ctx);
+  return json({ ok: true, imported, duplicates, skipped });
+}
+
 async function handleExport(ctx) {
   const denied = requireAdmin(ctx);
   if (denied) return denied;
@@ -1321,6 +1365,7 @@ const routes = [
   ['GET', '/admin/dav-check', handleDavSyncCheck],
   ['POST', '/admin/bulk', handleBulk],
   ['POST', '/admin/import', handleImport],
+  ['POST', '/admin/import-scripts', handleImportScripts],
   ['GET', '/admin/export', handleExport],
   ['POST', '/admin/fetch-meta', handleFetchMeta],
   ['POST', '/admin/check-links', handleCheckLinks],
@@ -1355,7 +1400,7 @@ export async function onRequest(context) {
     if (!route) return fail('接口不存在：' + method + ' ' + path, 404, 'NOT_FOUND');
     const payload = method === 'POST' ? await body(request) : {};
     // 会写库的路由必须基于 WebDAV 最新数据操作，避免多 isolate 下用陈旧缓存覆盖他人写入。
-    const WRITE_ROUTES = new Set(['/admin/mutate', '/admin/settings', '/admin/permission', '/admin/access-save', '/admin/bulk', '/admin/import', '/admin/check-links', '/admin/track-visit', '/admin/dedupe', '/admin/reorder', '/admin/backup-create', '/admin/backup-restore']);
+    const WRITE_ROUTES = new Set(['/admin/mutate', '/admin/settings', '/admin/permission', '/admin/access-save', '/admin/bulk', '/admin/import', '/admin/import-scripts', '/admin/check-links', '/admin/track-visit', '/admin/dedupe', '/admin/reorder', '/admin/backup-create', '/admin/backup-restore']);
     const needFresh = method === 'POST' && WRITE_ROUTES.has(path);
     return await serialize(async () => {
       const ctx = await buildContext(env, request, needFresh);

@@ -125,6 +125,17 @@
       importMsg: '',
       importFileName: '',
       preserveFolders: true,
+      // 批量导入脚本
+      scriptImportText: '',
+      scriptImportFileName: '',
+      scriptImportItems: [],
+      scriptImportFormat: '',
+      scriptImportError: '',
+      scriptImportNote: '',
+      scriptImportBusy: false,
+      scriptImportFolderId: '',
+      scriptImportLang: 'bash',
+      scriptImportTagIds: [],
 
       // 自定义确认弹窗（替代原生 confirm）
       confirmState: null,
@@ -1414,6 +1425,158 @@
         } catch (err) { this.importMsg = '导入失败：' + err.message; }
         e.target.value = '';
       },
+
+      // ---------- 批量导入脚本 ----------
+      // 常见字段名兼容：title/name/脚本名称，code/script/content/command，description/desc/usage/说明
+      _scriptField(o, keys) {
+        for (var i = 0; i < keys.length; i++) {
+          var v = o[keys[i]];
+          if (v != null && String(v).trim()) return String(v).trim();
+        }
+        return '';
+      },
+      _normalizeScriptItem(o, fallbackLang) {
+        if (!o || typeof o !== 'object') return null;
+        var code = this._scriptField(o, ['code', 'script', 'content', 'text', 'command', 'cmd', '脚本文本', '脚本', '代码', '命令']);
+        if (!code) return null;
+        var title = this._scriptField(o, ['title', 'name', '脚本名称', '标题', '名称']);
+        var description = this._scriptField(o, ['description', 'desc', 'usage', 'note', 'notes', '用法说明', '描述', '说明', '用法']);
+        var lang = this._scriptField(o, ['lang', 'language', '语言', '类型']) || fallbackLang || 'bash';
+        return {
+          title: title || code.split('\n')[0].replace(/^#\s*/, '').slice(0, 60) || '未命名脚本',
+          code: code.replace(/\r\n/g, '\n'),
+          description: description,
+          lang: lang
+        };
+      },
+      _parseScriptJson(text) {
+        var parsed = JSON.parse(text);
+        var arr = Array.isArray(parsed) ? parsed
+          : (Array.isArray(parsed.scripts) ? parsed.scripts
+            : Array.isArray(parsed.items) ? parsed.items
+              : (parsed && typeof parsed === 'object' && (parsed.code || parsed.script) ? [parsed] : null));
+        if (!arr) throw new Error('JSON 需为数组，或含 scripts / items 数组');
+        return arr;
+      },
+      // Markdown 风格：## 标题 → 描述文字 → ```lang 代码块```
+      _parseScriptMarkdown(text, fallbackLang) {
+        var lines = text.replace(/\r\n/g, '\n').split('\n');
+        var blocks = [], cur = null;
+        for (var i = 0; i < lines.length; i++) {
+          var h = /^#{2,4}\s+(.+?)\s*$/.exec(lines[i]);
+          if (h) {
+            cur = { title: h[1].trim(), descLines: [], codeLines: [], lang: '', inCode: false, fence: '' };
+            blocks.push(cur);
+            continue;
+          }
+          if (!cur) continue;
+          var fence = /^\s*(`{3,}|~{3,})\s*([a-zA-Z0-9+#_-]*)\s*$/.exec(lines[i]);
+          if (fence) {
+            if (!cur.inCode) { cur.inCode = true; cur.fence = fence[1].charAt(0); cur.lang = fence[2] || ''; }
+            else if (fence[1].charAt(0) === cur.fence) cur.inCode = false;
+            continue;
+          }
+          if (cur.inCode) cur.codeLines.push(lines[i]);
+          else cur.descLines.push(lines[i]);
+        }
+        return blocks.map(function (b) {
+          return {
+            title: b.title,
+            code: b.codeLines.join('\n').trim(),
+            description: b.descLines.join('\n').trim(),
+            lang: b.lang || fallbackLang || 'bash'
+          };
+        }).filter(function (x) { return !!x.code; });
+      },
+      parseScriptImport() {
+        this.scriptImportError = ''; this.scriptImportNote = '';
+        this.scriptImportItems = []; this.scriptImportFormat = '';
+        var text = String(this.scriptImportText || '').trim();
+        if (!text) { this.scriptImportError = '请先粘贴内容或选择文件'; return; }
+        var raw = [], format = '';
+        try {
+          if (text.charAt(0) === '[' || text.charAt(0) === '{') {
+            try {
+              raw = this._parseScriptJson(text); format = 'JSON';
+            } catch (e) {
+              // 兼容 JSONL（每行为一个独立对象）
+              try {
+                raw = text.split(/\r?\n/).filter(function (l) { return !!l.trim(); })
+                  .map(function (l) { return JSON.parse(l); });
+                format = 'JSONL';
+              } catch (e2) { throw new Error('JSON 格式错误：' + (e.message || '')); }
+            }
+          } else {
+            raw = this._parseScriptMarkdown(text, this.scriptImportLang); format = 'Markdown';
+          }
+        } catch (e) { this.scriptImportError = e.message || '内容解析失败'; return; }
+        var self = this;
+        var items = raw.map(function (x) { return self._normalizeScriptItem(x, self.scriptImportLang); })
+          .filter(Boolean);
+        if (!items.length) {
+          this.scriptImportError = '未解析到有效脚本：每条需包含「标题」与「脚本文本」，描述 / 用法说明可选';
+          return;
+        }
+        if (raw.length > 500) this.scriptImportNote = '单次最多 500 条，已截取前 500 条';
+        this.scriptImportItems = items.slice(0, 500);
+        this.scriptImportFormat = format;
+      },
+      async onScriptImportFile(e) {
+        var file = e.target.files && e.target.files[0];
+        if (!file) return;
+        if (file.size > 2 * 1024 * 1024) { this.scriptImportError = '文件超过 2MB，请拆分后导入'; e.target.value = ''; return; }
+        try {
+          this.scriptImportText = await file.text();
+          this.scriptImportFileName = file.name;
+          this.parseScriptImport();
+        } catch (err) { this.scriptImportError = '读取文件失败：' + err.message; }
+        e.target.value = '';
+      },
+      fillScriptImportSample() {
+        this.scriptImportText = JSON.stringify([
+          { title: '查看磁盘占用', code: 'df -hT | sort -k6 -h', description: '按挂载点排序查看各分区使用率，排查磁盘爆满', lang: 'bash' },
+          { title: '清理 7 天前的日志', code: 'find /var/log -name "*.log" -mtime +7 -print -delete', description: '先 -print 预览，确认无误后去掉 -delete 前的注释再执行', lang: 'bash' },
+          { title: '批量重命名', code: 'for f in *.JPG; do mv -- "$f" "${f%.JPG}.jpg"; done', description: '把当前目录大写 .JPG 后缀统一改成小写', lang: 'sh' }
+        ], null, 2);
+        this.scriptImportFileName = '';
+        this.parseScriptImport();
+      },
+      toggleScriptImportTag(id) {
+        var i = this.scriptImportTagIds.indexOf(id);
+        if (i >= 0) this.scriptImportTagIds.splice(i, 1);
+        else this.scriptImportTagIds.push(id);
+      },
+      clearScriptImport() {
+        this.scriptImportText = ''; this.scriptImportFileName = ''; this.scriptImportItems = [];
+        this.scriptImportFormat = ''; this.scriptImportError = ''; this.scriptImportNote = '';
+        this.scriptImportTagIds = [];
+      },
+      async submitScriptImport() {
+        if (!this.scriptImportItems.length) { this.parseScriptImport(); if (!this.scriptImportItems.length) return; }
+        var n = this.scriptImportItems.length;
+        var folder = this.scriptImportFolderId ? this.folderName(Number(this.scriptImportFolderId)) : '未分类';
+        if (!await this.askConfirm('确定导入 ' + n + ' 条脚本到「' + folder + '」？内容重复的脚本会自动跳过；脚本仅保存，不会执行。',
+          { title: '批量导入脚本', confirmText: '确认导入' })) return;
+        this.scriptImportBusy = true; this.scriptImportError = '';
+        try {
+          var r = await this.api('/admin/import-scripts', {
+            method: 'POST',
+            body: {
+              items: this.scriptImportItems,
+              folder_id: this.scriptImportFolderId ? Number(this.scriptImportFolderId) : null,
+              lang: this.scriptImportLang,
+              tag_ids: this.scriptImportTagIds.slice()
+            }
+          });
+          this.scriptImportNote = '成功导入 ' + r.imported + ' 条'
+            + (r.duplicates ? '，跳过重复 ' + r.duplicates + ' 条' : '')
+            + (r.skipped ? '，忽略无效 ' + r.skipped + ' 条' : '');
+          this.toastMsg(this.scriptImportNote);
+          await this.loadData();
+        } catch (e) { this.scriptImportError = '导入失败：' + e.message; }
+        finally { this.scriptImportBusy = false; }
+      },
+
       async exportData() {
         try {
           var res = await fetch('/api/admin/export', { credentials: 'same-origin' });

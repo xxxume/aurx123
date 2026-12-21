@@ -742,6 +742,65 @@
                   </div>
                   <p x-show="importMsg" x-text="importMsg" class="mt-3 text-[11px] text-gray-500"></p>
                 </div>
+
+                <div class="card">
+                  <div class="flex items-center justify-between gap-3">
+                    <div><h2 class="card-title">批量导入脚本</h2><p class="mt-1 text-[11px] text-gray-400">一次添加多条 Linux / shell 脚本收藏，包含标题、脚本文本、描述 / 用法说明。</p></div>
+                    <span class="shrink-0 rounded-full bg-[#E6E8F8] px-2.5 py-1 text-[10px] font-medium text-[#3B49DF] dark:bg-[#3B49DF]/20 dark:text-[#9AA6FF]">仅保存 · 不执行</span>
+                  </div>
+
+                  <div class="mt-3 rounded-xl border border-[#EAEAEA] bg-[#FAFAFB] p-3 text-[11px] leading-relaxed text-gray-500 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-400">
+                    <p>支持三种格式，每条均含 <b class="font-medium text-gray-700 dark:text-gray-200">标题</b>、<b class="font-medium text-gray-700 dark:text-gray-200">脚本文本</b>、<b class="font-medium text-gray-700 dark:text-gray-200">描述 / 用法说明</b>（可选）与语言标记：</p>
+                    <ul class="mt-1.5 list-disc space-y-0.5 pl-4">
+                      <li><b>JSON 数组</b>：<code class="font-mono text-[10px] text-[#3B49DF]">[{"title":"…","code":"…","description":"…","lang":"bash"}]</code>，也支持 <code>scripts</code> / <code>items</code> 包裹</li>
+                      <li><b>JSONL</b>：每行一个上述对象，适合大量脚本</li>
+                      <li><b>Markdown</b>：<code class="font-mono text-[10px] text-[#3B49DF]">## 标题</code> + 描述文字 + <code class="font-mono text-[10px] text-[#3B49DF]">```bash</code> 代码块，可连续写多条</li>
+                    </ul>
+                    <p class="mt-1.5">字段名兼容 <code class="font-mono text-[10px]">name / script / content / command / desc / usage</code> 等写法；内容重复的脚本会自动跳过，单次最多 500 条。</p>
+                  </div>
+
+                  <div class="mt-3 grid grid-cols-2 gap-3">
+                    <div><label class="mb-1.5 block text-xs font-medium text-gray-600 dark:text-gray-300">导入到文件夹</label><select x-model="scriptImportFolderId" class="field"><option value="">未分类</option><template x-for="f in flatFolders" :key="f.id"><option :value="f.id" x-text="f.name"></option></template></select></div>
+                    <div><label class="mb-1.5 block text-xs font-medium text-gray-600 dark:text-gray-300">默认语言标记</label><select x-model="scriptImportLang" class="field"><option value="bash">bash</option><option value="sh">sh</option><option value="zsh">zsh</option><option value="python">python</option><option value="shell">shell</option><option value="text">text</option></select></div>
+                  </div>
+                  <div class="mt-3"><label class="mb-1.5 block text-xs font-medium text-gray-600 dark:text-gray-300">附加标签（可选）</label><div class="flex flex-wrap gap-1.5"><template x-for="t in tags" :key="t.id"><button type="button" @click="toggleScriptImportTag(t.id)" :class="scriptImportTagIds.includes(t.id)?'border-[#3B49DF] bg-[#E6E8F8] text-[#3B49DF]':'border-gray-200 text-gray-500 dark:border-gray-700'" class="rounded-full border px-2.5 py-1 text-[11px] font-medium transition" x-text="'#'+t.name"></button></template></div></div>
+
+                  <div class="mt-3 flex flex-wrap items-center gap-2">
+                    <label class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[#3B49DF] bg-[#3B49DF] px-3.5 py-2 text-[11px] font-medium text-white shadow-sm transition hover:bg-[#2f3bc4]">
+                      <i data-lucide="file-up" class="h-3.5 w-3.5"></i>
+                      <span x-text="scriptImportFileName || '选择文件'"></span>
+                      <input type="file" accept=".json,.jsonl,.md,.txt" @change="onScriptImportFile($event)" class="sr-only" />
+                    </label>
+                    <button type="button" @click="fillScriptImportSample()" class="rounded-lg border border-gray-200 px-3 py-2 text-[11px] font-medium text-gray-600 transition hover:bg-gray-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800">填入示例</button>
+                    <button type="button" @click="parseScriptImport()" class="rounded-lg border border-gray-200 px-3 py-2 text-[11px] font-medium text-gray-600 transition hover:bg-gray-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800">解析预览</button>
+                    <button type="button" @click="clearScriptImport()" class="rounded-lg px-2 py-2 text-[11px] text-gray-400 hover:text-gray-600 dark:hover:text-gray-200">清空</button>
+                    <span x-show="scriptImportFileName" x-text="scriptImportFileName" class="text-[10px] text-gray-400"></span>
+                  </div>
+                  <textarea x-model="scriptImportText" rows="6" spellcheck="false" class="field mt-3 resize-y font-mono text-[11px] leading-relaxed" placeholder="粘贴 JSON / JSONL / Markdown 内容，或点击上方「选择文件」…"></textarea>
+
+                  <div x-show="scriptImportItems.length" class="mt-3 overflow-hidden rounded-xl border border-[#EAEAEA] dark:border-gray-700">
+                    <div class="flex items-center justify-between border-b border-[#EAEAEA] bg-gray-50 px-3 py-2 text-[11px] dark:border-gray-700 dark:bg-gray-800">
+                      <span class="font-medium text-gray-600 dark:text-gray-300">解析结果 · <span x-text="scriptImportFormat"></span></span>
+                      <span class="text-[#3B49DF]" x-text="scriptImportItems.length + ' 条待导入'"></span>
+                    </div>
+                    <div class="max-h-[220px] overflow-y-auto">
+                      <template x-for="(it,i) in scriptImportItems.slice(0,5)" :key="i">
+                        <div class="border-b border-[#F2F2F2] px-3 py-2 text-[11px] last:border-0 dark:border-gray-800">
+                          <div class="flex items-center gap-2"><span class="font-medium text-gray-800 dark:text-gray-100" x-text="it.title"></span><span class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[9px] text-gray-500 dark:bg-gray-700 dark:text-gray-300" x-text="it.lang"></span></div>
+                          <p x-show="it.description" class="mt-0.5 text-gray-500 dark:text-gray-400" x-text="it.description"></p>
+                          <code class="code-preview mt-1 block rounded bg-gray-50 p-1.5 font-mono text-[10px] text-gray-600 dark:bg-gray-800 dark:text-gray-300" x-text="it.code"></code>
+                        </div>
+                      </template>
+                    </div>
+                    <p x-show="scriptImportItems.length>5" class="px-3 py-2 text-[10px] text-gray-400" x-text="'仅预览前 5 条，共 ' + scriptImportItems.length + ' 条'"></p>
+                  </div>
+
+                  <p x-show="scriptImportError" x-text="scriptImportError" class="mt-3 text-[11px] text-red-600"></p>
+                  <p x-show="scriptImportNote" x-text="scriptImportNote" class="mt-3 text-[11px] text-[#3B49DF]"></p>
+                  <div class="mt-3 flex justify-end">
+                    <button type="button" @click="submitScriptImport()" :disabled="!scriptImportItems.length || scriptImportBusy" class="btn-primary disabled:cursor-not-allowed disabled:opacity-60" x-text="scriptImportBusy ? '导入中…' : ('确认导入 ' + scriptImportItems.length + ' 条')">确认导入</button>
+                  </div>
+                </div>
               </div>
             </template>
 
