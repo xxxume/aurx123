@@ -118,8 +118,14 @@ bookmark-hub/
 - [ ] 确认 `WEBDAV_URL` 使用 **HTTPS**（Basic 认证的用户名/密码会随请求传输，HTTP 会明文泄露）。
 - [ ] 示例数据里的解锁密码 `demo1234`（文件夹「技术书籍」）**上线后请务必在后台改掉或删除该示例文件夹**。
 - [ ] `_headers` 已随代码上传（含 CSP、HSTS、X-Frame-Options 等）；若页面样式/图标异常，检查 CSP 是否拦截了 CDN。
-- [ ] 权限隔离在服务端完成：未解锁的文件夹（含所有子文件夹）里的书签不会下发到访客，即使直接调用 API 也拿不到。
-- [ ] 访客解锁 Token 与管理员 Token 已做 scope 隔离，不能互相冒充。
+- [ ] 权限隔离在服务端完成：未解锁的文件夹（含所有子文件夹）、标签、条目级权限所覆盖的书签都不会下发到访客，即使直接调用 API 也拿不到；`admin_only` 不能被父文件夹密码绕过。
+- [ ] 访客解锁 Token 与管理员 Token 已做 scope 隔离，不能互相冒充；解锁票据按目标签发，解锁一个文件夹不会连带解锁其他文件夹。
+- [ ] 退出登录会同时清除 `bm_admin` 与 `bm_unlock` 两个 Cookie（两条独立 `Set-Cookie`）；关闭标签后重新访问需重新验证解锁密码。
+- [ ] 元信息抓取只允许公网 http(s)，且**每一跳重定向都重新校验**，防止 302 到内网 / 云元数据地址；抓取到的图标地址同样经过校验。
+- [ ] CSP 的 `connect-src` 收紧为 `'self'`（前端只请求自身 `/api/*`）。若日后新增外部 API 调用，需同步调整 `_headers`。
+- [ ] 「导出」与「备份」文件包含全量书签与权限密码哈希（PBKDF2），属于敏感文件，请勿公开分享或提交到公开仓库。
+
+**平台侧建议（源码不覆盖，上线前建议配置）**：在 Cloudflare WAF / Rate Limiting 中给 `/api/auth/login` 与 `/api/auth/unlock` 加频率限制。Pages Functions 无跨 isolate 共享状态，源码未实现全局登录限流，`ADMIN_PASSWORD` 较弱时存在被暴力尝试的风险；配合强密码即可把风险降到最低。另外 CSP 为兼容 Tailwind Play CDN 与 Alpine.js 保留了 `'unsafe-inline'`/`'unsafe-eval'`，这是零构建架构的取舍，请勿在页面中注入不可信 HTML（当前所有用户数据均通过 `x-text` 纯文本渲染）。
 
 ### 5. 验证（约 1 分钟）
 

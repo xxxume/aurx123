@@ -393,6 +393,15 @@
       async loadData() {
         var r = await this.api(this.isAdmin ? '/admin/all' : '/bootstrap');
         this.applyData(r.data);
+        // 快照签名必须跟随服务端本轮实际下发的身份与解锁集合：解锁后 unlocks 会变化，
+        // 若沿用 load() 时的旧签名，解锁后的数据会被打上旧签名；下次重新验证（解锁态
+        // 被撤销）时旧签名仍然匹配，首屏就会短暂渲染出上一轮的受保护内容。
+        var me = r.data.me || {};
+        this._sig = this._snapshotSig({
+          admin: !!me.admin,
+          mode: (r.data.settings && r.data.settings.access_mode) || 'hybrid',
+          unlocks: me.unlocks || []
+        });
         this._writeSnapshot(this._sig, r.data);
         // 服务端后台刷新 WebDAV 失败时会带 stale 标记：明确告知用户看到的是缓存，
         // 避免误以为数据最新或保存已生效；只提示一次，恢复后自动重置。

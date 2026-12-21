@@ -489,12 +489,12 @@ async function handleLogin(ctx, b) {
 }
 
 async function handleLogout(ctx) {
-  return json({ ok: true }, 200, {
-    'Set-Cookie': [
-      cookie('bm_admin', '', 0, ctx.secure),
-      cookie('bm_unlock', '', 0, ctx.secure)
-    ].join(', ')
-  });
+  const headers = new Headers({ 'Content-Type': 'application/json; charset=utf-8' });
+  // Set-Cookie 不允许合并成单个逗号分隔的 header，必须逐条 append，
+  // 否则 bm_unlock 可能不被清除：退出登录后仍残留访客解锁态，等于没重新验证。
+  headers.append('Set-Cookie', cookie('bm_admin', '', 0, ctx.secure));
+  headers.append('Set-Cookie', cookie('bm_unlock', '', 0, ctx.secure));
+  return new Response(JSON.stringify({ ok: true }), { status: 200, headers });
 }
 
 // 仅清除访客解锁态，保留管理员登录。用于前端检测到「新标签页继承了会话 Cookie」时主动失效。
@@ -602,6 +602,9 @@ async function handleBootstrap(ctx) {
     if (b.archived || b.trashed) return false;
     if (b.folder_id && flags['folder:' + b.folder_id]) return false;
     if (flags['bookmark:' + b.id]) return false;
+    // 标签权限同样构成内容隔离边界：被锁定标签（独立密码 / 全局密码 / 仅管理员）
+    // 下的书签不得下发，否则访客仅看不到标签名，却仍能在「全部书签」里读到内容。
+    if ((tagIds[b.id] || []).some(t => flags['tag:' + t])) return false;
     return true;
   }).map(b => ({
     ...b,
@@ -644,7 +647,7 @@ async function handleAdminAll(ctx) {
       bookmarks: d.bookmarks.map(b => ({ ...b, domain: domainOf(b.url), tag_ids: d.tagIds[b.id] || [] })),
       // 脱敏：前端权限矩阵只需 visibility，绝不把 password_hash 下发到浏览器
       permissions: d.perms.map(p => ({ target_type: p.target_type, target_id: p.target_id, visibility: p.visibility })),
-      settings: ctx.settings,
+      settings: { ...ctx.settings, access_mode: ctx.mode },
       me: { admin: true },
       stale: !!ctx.stale
     }
@@ -930,7 +933,7 @@ function buildSnapshot(ctx) {
 async function handleBulk(ctx, b) {
   const denied = requireAdmin(ctx);
   if (denied) return denied;
-  const ids = Array.isArray(b.ids) ? b.ids.map(Number).filter(Boolean) : [];
+  const ids = Array.isArray(b.ids) ? b.ids.slice(0, MAX_BULK_IDS).map(Number).filter(Boolean) : [];
   if (!ids.length) return fail('未选择书签');
   const action = String(b.action || '');
   const idSet = new Set(ids);
@@ -1030,10 +1033,14 @@ function ensureFolderPath(ctx, path, baseId) {
   return parent || baseId || null;
 }
 
+const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
+const MAX_BULK_IDS = 5000;
+const MAX_REORDER_ITEMS = 1000;
 async function handleImport(ctx, b) {
   const denied = requireAdmin(ctx);
   if (denied) return denied;
-  const content = String(b.content || '');
+  // 限制解析体量，避免超大导入内容长时间占用 isolate CPU / 内存
+  const content = String(b.content || '').slice(0, MAX_IMPORT_BYTES);
   const format = String(b.format || 'html');
   const targetFolder = b.folder_id ? Number(b.folder_id) : null;
   const preserve = b.preserve_folders !== false; // 默认保留浏览器原始文件夹层级
@@ -1188,17 +1195,33 @@ function isPublicHttpUrl(raw) {
 async function handleFetchMeta(ctx, b) {
   const denied = requireAdmin(ctx);
   if (denied) return denied;
-  const url = isPublicHttpUrl(b.url);
-  if (!url) return fail('链接无效或不被允许');
+  let current = isPublicHttpUrl(b.url);
+  if (!current) return fail('链接无效或不被允许');
+  const empty = () => json({ ok: true, title: '', description: '', favicon: '' });
   const ac = new AbortController();
   const timer = setTimeout(() => { try { ac.abort(); } catch { /* noop */ } }, 6000);
   try {
-    const res = await fetch(url, {
-      method: 'GET',
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; BookmarkHub/1.0)', Accept: 'text/html,application/xhtml+xml' },
-      redirect: 'follow', signal: ac.signal, cache: 'no-store'
-    });
-    if (!res.ok) return json({ ok: true, title: '', description: '', favicon: '' });
+    // 手动跟随重定向：每一跳都重新校验公网 http(s)，
+    // 避免「公网 URL 302 到 169.254.169.254 / 192.168.x.x」绕过 SSRF 白名单。
+    let res = null;
+    for (let hop = 0; hop < 3; hop++) {
+      res = await fetch(current, {
+        method: 'GET',
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; BookmarkHub/1.0)', Accept: 'text/html,application/xhtml+xml' },
+        redirect: 'manual', signal: ac.signal, cache: 'no-store'
+      });
+      const loc = res.headers.get('Location');
+      if (res.status >= 300 && res.status < 400 && loc) {
+        try { await res.text(); } catch { /* 消费响应体，避免连接挂起 */ }
+        let next;
+        try { next = isPublicHttpUrl(new URL(loc, current).toString()); } catch { next = null; }
+        if (!next) return empty();
+        current = next;
+        continue;
+      }
+      break;
+    }
+    if (!res || !res.ok) return empty();
     const html = (await res.text()).slice(0, 300000);
     const decode = s => String(s || '')
       .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
@@ -1216,7 +1239,9 @@ async function handleFetchMeta(ctx, b) {
     const im = /<link\b[^>]*\brel\s*=\s*["'][^"']*icon[^"']*["'][^>]*\bhref\s*=\s*["']([^"']+)["']/i.exec(html)
       || /<link\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*\brel\s*=\s*["'][^"']*icon[^"']*["']/i.exec(html);
     if (im) {
-      try { favicon = new URL(decode(im[1]), url).toString().slice(0, 500); } catch { /* noop */ }
+      // 只回传公网 http(s) 的图标地址，避免页面里的相对/内网 href 变成前端探测入口
+      try { favicon = isPublicHttpUrl(new URL(decode(im[1]), current).toString()) || ''; } catch { /* noop */ }
+      favicon = String(favicon).slice(0, 500);
     }
     return json({ ok: true, title, description, favicon });
   } catch (e) {
@@ -1256,7 +1281,7 @@ async function handleDedupe(ctx, b) {
   const denied = requireAdmin(ctx);
   if (denied) return denied;
   const keep = Number(b.keep || 0);
-  const ids = Array.isArray(b.ids) ? b.ids.map(Number).filter(n => n && n !== keep) : [];
+  const ids = Array.isArray(b.ids) ? b.ids.slice(0, MAX_REORDER_ITEMS).map(Number).filter(n => n && n !== keep) : [];
   const keeper = ctx.data.bookmarks.find(x => x.id === keep);
   if (!keeper || !ids.length) return fail('参数错误');
   keeper.tag_ids = [...new Set([...(keeper.tag_ids || []), ...ctx.data.bookmarks.filter(x => ids.includes(x.id)).flatMap(x => x.tag_ids || [])])];
@@ -1272,7 +1297,7 @@ async function handleReorder(ctx, b) {
   const denied = requireAdmin(ctx);
   if (denied) return denied;
   const kind = String(b.kind || 'bookmark');
-  const items = Array.isArray(b.items) ? b.items : [];
+  const items = Array.isArray(b.items) ? b.items.slice(0, MAX_REORDER_ITEMS) : [];
   if (!items.length) return fail('参数错误');
   if (kind === 'folder' || kind === 'tag') {
     const list = kind === 'folder' ? ctx.data.folders : ctx.data.tags;
