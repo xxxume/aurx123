@@ -420,14 +420,27 @@ async function handleUnlock(ctx, b) {
     valid = !!stored && await verifyPassword(b.password, stored);
     key = 'global';
   } else if (['folder', 'tag', 'bookmark'].includes(type) && id > 0) {
-    const p = findPerm(ctx, type, id);
+    // 从目标自身开始，沿文件夹 parent 链向上查找最近一条「可解锁」权限。
+    // 这样子文件夹继承父文件夹的独立密码，访客点子文件夹也能用同一个密码解锁。
+    let p = findPerm(ctx, type, id);
+    let keyType = type;
+    let keyId = id;
+    let guard = 0;
+    // 仅当目标自身「没有」权限记录时才向上继承祖先密码；若自身已明确设置
+    // （如 admin_only），则不可被祖先密码绕过。
+    while (!p && type === 'folder' && guard++ < 100) {
+      const folder = ctx.data.folders.find(f => f.id === Number(keyId));
+      if (!folder || !folder.parent_id) break;
+      keyId = Number(folder.parent_id);
+      p = findPerm(ctx, 'folder', keyId);
+    }
     if (p && (p.visibility === 'independent' || p.visibility === 'global_password')) {
       if (p.visibility === 'global_password') {
         valid = await verifyPassword(b.password, ctx.settings.global_guest_password || '');
         key = 'global';
       } else {
         valid = await verifyPassword(b.password, p.password_hash);
-        key = type + ':' + id;
+        key = keyType + ':' + keyId;
       }
     }
   }
@@ -450,12 +463,29 @@ async function handleBootstrap(ctx) {
   }
   // 纯私人模式：未登录访客看不到任何内容，全部标记锁定
   const privateGuest = ctx.mode === 'private' && !ctx.admin;
-  const foldersOut = folders.map(f => ({ ...f, locked: privateGuest || !!flags['folder:' + f.id] }));
-  const tagsOut = tags.map(t => ({ ...t, locked: privateGuest || !!flags['tag:' + t.id] }));
   if (privateGuest) {
     for (const f of folders) flags['folder:' + f.id] = true;
     for (const t of tags) flags['tag:' + t.id] = true;
   }
+  // 关键：文件夹权限向下继承。父文件夹被锁定（独立密码/全局密码/仅管理员/私人模式）时，
+  // 其所有子孙文件夹必须同样视为锁定，否则子文件夹里的书签会绕过隔离泄露给访客。
+  // 采用多轮传播直至稳定，兼容任意深度的层级；同时避免 folder.parent_id 形成的环导致死循环。
+  const folderById = new Map(folders.map(f => [f.id, f]));
+  let changed = true;
+  let guard = 0;
+  while (changed && guard++ < folders.length + 1) {
+    changed = false;
+    for (const f of folders) {
+      if (flags['folder:' + f.id]) continue;
+      const parent = f.parent_id ? folderById.get(Number(f.parent_id)) : null;
+      if (parent && flags['folder:' + parent.id]) {
+        flags['folder:' + f.id] = true;
+        changed = true;
+      }
+    }
+  }
+  const foldersOut = folders.map(f => ({ ...f, locked: !!flags['folder:' + f.id] }));
+  const tagsOut = tags.map(t => ({ ...t, locked: !!flags['tag:' + t.id] }));
   const visibleBookmarks = privateGuest ? [] : bookmarks.filter(b => {
     if (b.archived || b.trashed) return false;
     if (b.folder_id && flags['folder:' + b.folder_id]) return false;
