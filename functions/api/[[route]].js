@@ -91,7 +91,7 @@ async function signJWT(payload, secret, maxAge) {
   const sig = await crypto.subtle.sign('HMAC', await hmacKey(secret), TE.encode(data));
   return data + '.' + b64url(sig);
 }
-async function verifyJWT(token, secret) {
+async function verifyJWT(token, secret, expectedScope) {
   if (!token) return null;
   const parts = String(token).split('.');
   if (parts.length !== 3) return null;
@@ -102,6 +102,10 @@ async function verifyJWT(token, secret) {
     if (!ok) return null;
     const payload = JSON.parse(TD.decode(unb64url(parts[1])));
     if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) return null;
+    if (payload.iat && payload.iat > Math.floor(Date.now() / 1000) + 60) return null;
+    // 防跨角色提权：token 必须带正确的 scope。旧 token 无 scope 一律拒绝，
+    // 避免解锁 token 被当作管理员 token 使用（两者曾共用同一 secret）。
+    if (expectedScope && payload.scope !== expectedScope) return null;
     return payload;
   } catch { return null; }
 }
@@ -273,11 +277,13 @@ function cacheKey(env) {
   const cfg = davConfig(env);
   return cfg.url + '|' + cfg.target;
 }
-async function loadData(env) {
+async function loadData(env, fresh) {
   const cfg = davConfig(env);
   const key = cacheKey(env);
-  const hit = _cache.get(key);
-  if (hit && (Date.now() - hit.at) < CACHE_TTL) return hit.data;
+  if (!fresh) {
+    const hit = _cache.get(key);
+    if (hit && (Date.now() - hit.at) < CACHE_TTL) return hit.data;
+  }
   let data = normalizeData(await davGet(cfg));
   if (!data) {
     data = await defaultData();
@@ -298,12 +304,14 @@ function nextId(ctx, kind) {
 }
 
 // ---------- 上下文与权限 ----------
-async function buildContext(env, request) {
+async function buildContext(env, request, fresh) {
   const cookies = parseCookies(request);
-  const secret = env.JWT_SECRET || 'change-this-secret-in-production';
-  const adminPayload = await verifyJWT(cookies.bm_admin, secret);
-  const unlockPayload = await verifyJWT(cookies.bm_unlock, secret);
-  const data = await loadData(env);
+  const secret = env.JWT_SECRET || '';
+  // 未配置 JWT_SECRET 时不使用任何可猜测的默认值：直接视为鉴权不可用，
+  // 任何 token 都无法签发/校验，避免出现公开的"万能密钥"被伪造管理员。
+  const adminPayload = secret ? await verifyJWT(cookies.bm_admin, secret, 'admin') : null;
+  const unlockPayload = secret ? await verifyJWT(cookies.bm_unlock, secret, 'unlock') : null;
+  const data = await loadData(env, fresh);
   const ctx = {
     env, request, secret, cookies, cfg: davConfig(env), data,
     admin: !!adminPayload,
@@ -368,10 +376,14 @@ function loadAll(ctx) {
 
 // ---------- 路由处理 ----------
 async function handleLogin(ctx, b) {
-  if (!constantEqual(b.password, ctx.env.ADMIN_PASSWORD || '')) {
+  // 未配置密钥或密码时拒绝登录：空密码不再等价于"任意密码都可登录"。
+  if (!ctx.env.JWT_SECRET || !ctx.env.ADMIN_PASSWORD) {
+    return fail('管理员凭据未配置：请在 Cloudflare 后台设置 ADMIN_PASSWORD 与 JWT_SECRET', 500, 'NOT_CONFIGURED');
+  }
+  if (!constantEqual(b.password, ctx.env.ADMIN_PASSWORD)) {
     return fail('密码错误', 401, 'BAD_PASSWORD');
   }
-  const token = await signJWT({ role: 'admin' }, ctx.secret, 7 * 24 * 3600);
+  const token = await signJWT({ role: 'admin', scope: 'admin' }, ctx.secret, 7 * 24 * 3600);
   return json({ ok: true, expiresIn: 7 * 24 * 3600 }, 200, {
     'Set-Cookie': cookie('bm_admin', token, 7 * 24 * 3600, ctx.secure)
   });
@@ -449,7 +461,7 @@ async function handleUnlock(ctx, b) {
   unlocks.add(key);
   // 解锁态按"会话级"策略：签发会话 Cookie（无 Max-Age），关闭浏览器即失效需重新验证。
   // JWT 本身仍保留 7 天有效期作为安全上限（防止签名被长期重放），但浏览器关闭后 Cookie 已丢失。
-  const token = await signJWT({ u: [...unlocks] }, ctx.secret, 7 * 24 * 3600);
+  const token = await signJWT({ u: [...unlocks], scope: 'unlock' }, ctx.secret, 7 * 24 * 3600);
   return json({ ok: true, unlocks: [...unlocks] }, 200, {
     'Set-Cookie': cookie('bm_unlock', token, 0, ctx.secure, true)
   });
@@ -528,7 +540,8 @@ async function handleAdminAll(ctx) {
     data: {
       folders: d.folders, tags: d.tags,
       bookmarks: d.bookmarks.map(b => ({ ...b, domain: domainOf(b.url), tag_ids: d.tagIds[b.id] || [] })),
-      permissions: d.perms,
+      // 脱敏：前端权限矩阵只需 visibility，绝不把 password_hash 下发到浏览器
+      permissions: d.perms.map(p => ({ target_type: p.target_type, target_id: p.target_id, visibility: p.visibility })),
       settings: ctx.settings,
       me: { admin: true }
     }
@@ -590,6 +603,8 @@ async function handleMutate(ctx, b) {
       trashed: data.trashed ? 1 : 0
     };
     if (!fields.title || !fields.url) return fail('标题与链接不能为空');
+    // 仅允许 http(s) 协议，防止 javascript:/data: 等 URL 在前端 <a href> 中触发 XSS
+    if (!/^https?:\/\//i.test(fields.url)) return fail('链接必须以 http:// 或 https:// 开头');
     const wanted = Array.isArray(data.tag_ids) ? data.tag_ids.map(Number).filter(Boolean) : [];
     if (targetId) {
       const bk = d.bookmarks.find(x => x.id === targetId);
@@ -947,11 +962,16 @@ export async function onRequest(context) {
     const route = routes.find(r => r[0] === method && r[1] === path);
     if (!route) return fail('接口不存在：' + method + ' ' + path, 404, 'NOT_FOUND');
     const payload = method === 'POST' ? await body(request) : {};
+    // 会写库的路由必须基于 WebDAV 最新数据操作，避免多 isolate 下用陈旧缓存覆盖他人写入。
+    const WRITE_ROUTES = new Set(['/admin/mutate', '/admin/settings', '/admin/permission', '/admin/bulk', '/admin/import']);
+    const needFresh = method === 'POST' && WRITE_ROUTES.has(path);
     return await serialize(async () => {
-      const ctx = await buildContext(env, request);
+      const ctx = await buildContext(env, request, needFresh);
       return route[2](ctx, payload);
     });
   } catch (e) {
-    return fail('服务端错误：' + (e?.message || '未知错误'), 500, 'INTERNAL');
+    // 不把内部异常（可能含 WebDAV 地址/凭据路径）回显给客户端；仅记录到服务端日志。
+    try { console.error('[bookmark-hub] 内部错误:', e?.stack || e?.message || e); } catch { /* noop */ }
+    return fail('服务端错误，请稍后重试', 500, 'INTERNAL');
   }
 }

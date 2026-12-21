@@ -241,7 +241,7 @@
                         <img x-show="faviconMode!=='none'" :src="favicon(b)" @error="onFaviconError($event,b)" :class="faviconMode==='large' ? 'h-11 w-11 rounded-lg' : 'h-7 w-7 rounded-md'" class="shrink-0 bg-gray-50 object-contain" alt="" />
                         <div class="min-w-0 flex-1">
                           <div class="flex items-center gap-1.5">
-                            <a :href="b.url" target="_blank" rel="noopener" class="truncate text-[12.5px] font-medium text-gray-800 hover:text-[#3B49DF]" x-text="b.title"></a>
+                            <a :href="safeUrl(b.url)" target="_blank" rel="noopener noreferrer" class="truncate text-[12.5px] font-medium text-gray-800 hover:text-[#3B49DF]" x-text="b.title"></a>
                             <i x-show="b.pinned" data-lucide="pin" class="h-3 w-3 shrink-0 text-[#3B49DF]"></i>
                             <i x-show="b.starred" data-lucide="star" class="h-3 w-3 shrink-0 fill-amber-400 text-amber-400"></i>
                             <span x-show="permOf(b)==='admin_only'" class="shrink-0 rounded bg-gray-100 px-1.5 py-0.5 text-[9px] font-medium text-gray-500">仅管理员</span>
@@ -271,7 +271,7 @@
                         <div class="flex items-start gap-2.5">
                           <img x-show="faviconMode!=='none'" :src="favicon(b)" @error="onFaviconError($event,b)" :class="faviconMode==='large' ? 'h-14 w-14 rounded-xl' : 'h-8 w-8 rounded-lg'" class="shrink-0 bg-gray-50 object-contain" alt="" />
                           <div class="min-w-0 flex-1">
-                            <a :href="b.url" target="_blank" rel="noopener" class="line-clamp-1 text-[12.5px] font-semibold text-gray-800 hover:text-[#3B49DF]" x-text="b.title"></a>
+                            <a :href="safeUrl(b.url)" target="_blank" rel="noopener noreferrer" class="line-clamp-1 text-[12.5px] font-semibold text-gray-800 hover:text-[#3B49DF]" x-text="b.title"></a>
                             <div class="mt-0.5 truncate text-[10.5px] text-gray-400" x-text="b.domain"></div>
                           </div>
                           <i x-show="b.starred" data-lucide="star" class="h-3.5 w-3.5 shrink-0 fill-amber-400 text-amber-400"></i>

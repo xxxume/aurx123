@@ -392,8 +392,14 @@
       },
 
       // ---------- 展示辅助 ----------
+      // 纵深防御：即使历史数据里混入 javascript:/data: 链接，也不交给 <a href> 执行。
+      safeUrl(u) {
+        var s = String(u || '');
+        return /^https?:\/\//i.test(s) ? s : '#';
+      },
       favicon(b) {
-        if (b.favicon) return b.favicon;
+        var f = String(b.favicon || '');
+        if (/^https?:\/\//i.test(f) || /^data:image\//i.test(f)) return f;
         if (b.domain) return 'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(b.domain) + '&sz=64';
         return DEFAULT_FAVICON;
       },
