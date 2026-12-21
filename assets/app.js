@@ -497,9 +497,10 @@
       },
 
       get folderCounts() {
+        // 文件夹视图会连同其中的脚本一起显示，计数需与列表一致
         var m = {};
         this.bookmarks.forEach(function (b) {
-          if (b.archived || b.trashed || !b.folder_id || b.kind === 'script') return;
+          if (b.archived || b.trashed || !b.folder_id) return;
           m[b.folder_id] = (m[b.folder_id] || 0) + 1;
         });
         return m;
@@ -576,12 +577,15 @@
       get visibleList() {
         var self = this;
         var scriptView = this.view === 'script';
-        // 归档 / 回收站属于数据治理视图，仍列出脚本以便恢复或彻底删除
-        var manageView = this.view === 'archive' || this.view === 'trash';
+        // 分类视图按 folder_id / tag_ids 自然带上脚本（脚本可指定文件夹与标签）；
+        // 归档 / 回收站属于数据治理视图，也列出脚本以便恢复或彻底删除。
+        // 「全部书签 / 最近添加 / 星标 / 稍后读 / 未分类」仍保持脚本与网页书签分离。
+        var mixedViews = ['folder', 'tag', 'archive', 'trash'];
+        var mixedView = mixedViews.indexOf(this.view) >= 0;
         var list = this.bookmarks.filter(function (b) {
           var isScript = b.kind === 'script';
-          // 脚本统一归入「脚本收藏」：其余栏目只显示网页书签，反之亦然
-          if (scriptView ? !isScript : (isScript && !manageView)) return false;
+          // 「脚本收藏」只显示脚本；其余视图仅分类/治理视图允许混入脚本
+          if (scriptView ? !isScript : (isScript && !mixedView)) return false;
           var active = !b.archived && !b.trashed;
           switch (self.view) {
             case 'recent': return active && self.daysAgo(b.created_at) <= 7;
@@ -795,8 +799,8 @@
       tagColor(id) { var t = this.tags.find(function (x) { return x.id === id; }); return t ? t.color : '#3B49DF'; },
       tagName(id) { var t = this.tags.find(function (x) { return x.id === id; }); return t ? t.name : ''; },
       tagCount(id) {
-        var self = this;
-        return this.bookmarks.filter(function (b) { return !b.archived && !b.trashed && b.kind !== 'script' && (b.tag_ids || []).indexOf(id) >= 0; }).length;
+        // 标签视图会显示带该标签的脚本，计数需与列表一致
+        return this.bookmarks.filter(function (b) { return !b.archived && !b.trashed && (b.tag_ids || []).indexOf(id) >= 0; }).length;
       },
       hexA(hex, a) {
         var h = String(hex || '#3B49DF').replace('#', '');
