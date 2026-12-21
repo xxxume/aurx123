@@ -125,13 +125,23 @@
         </div>
         <nav class="space-y-0.5">
           <template x-for="t in tags" :key="'t'+t.id">
-            <button @click="selectTag(t.id)" :class="view==='tag' && tagId===t.id ? 'bg-[#E6E8F8] text-[#3B49DF]' : 'text-gray-600 hover:bg-gray-200/60'"
-              class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-[7px] text-left transition">
-              <span class="h-2 w-2 shrink-0 rounded-full" :style="'background:'+(t.color||'#3B49DF')"></span>
-              <span class="flex-1 truncate text-[12.5px] font-medium" x-text="'# '+t.name"></span>
-              <span class="font-mono text-[10px] text-gray-400" x-text="tagCount(t.id)"></span>
-            </button>
+            <div class="group relative flex items-center rounded-lg transition"
+              :class="view==='tag' && tagId===t.id ? 'bg-[#E6E8F8] text-[#3B49DF] dark:bg-[#3B49DF]/25 dark:text-[#9AA6FF]' : 'text-gray-600 hover:bg-gray-200/60 dark:text-gray-300 dark:hover:bg-gray-700/60'">
+              <button @click="selectTag(t.id)" class="flex min-w-0 flex-1 items-center gap-2.5 py-[7px] pl-2.5 pr-1 text-left">
+                <span class="h-2 w-2 shrink-0 rounded-full" :style="'background:'+(t.color||'#3B49DF')"></span>
+                <span class="min-w-0 flex-1 truncate text-[12.5px] font-medium" x-text="'# '+t.name"></span>
+                <i x-show="t.locked" data-lucide="lock" class="h-3 w-3 shrink-0 text-gray-400"></i>
+                <span class="font-mono text-[10px] text-gray-400" x-text="tagCount(t.id)"></span>
+              </button>
+              <div x-show="isAdmin" class="hidden shrink-0 items-center pr-1.5 group-hover:flex">
+                <button @click="editTag(t)" title="编辑标签" class="rounded p-0.5 text-gray-400 hover:bg-gray-200 hover:text-[#3B49DF] dark:hover:bg-gray-700"><i data-lucide="pencil" class="h-3 w-3"></i></button>
+                <button @click="deleteTag(t)" title="删除标签" class="rounded p-0.5 text-gray-400 hover:bg-red-100 hover:text-red-500 dark:hover:bg-red-900/30"><i data-lucide="trash-2" class="h-3 w-3"></i></button>
+              </div>
+            </div>
           </template>
+          <button x-show="isAdmin && tags.length===0" @click="openTagDialog()" class="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-gray-300 py-2 text-[11px] text-gray-400 hover:border-[#3B49DF] hover:text-[#3B49DF]">
+            <i data-lucide="tags" class="h-3.5 w-3.5"></i> 新建标签
+          </button>
         </nav>
       </div>
 
@@ -417,16 +427,16 @@
   <template x-if="simpleDialog">
     <div class="fixed inset-0 z-[80] flex items-center justify-center bg-black/30 p-4 backdrop-blur-sm" @click.self="simpleDialog=false">
       <div class="confirm-card w-full max-w-[380px] rounded-2xl border border-gray-200 bg-white p-6 shadow-xl dark:border-gray-700 dark:bg-gray-900">
-        <h2 class="mb-4 text-base font-semibold text-gray-900 dark:text-gray-100" x-text="simpleEditingId ? '编辑文件夹' : (simpleDialog==='folder'?'新建文件夹':'新建标签')"></h2>
+        <h2 class="mb-4 text-base font-semibold text-gray-900 dark:text-gray-100" x-text="simpleEditingId ? (simpleDialog==='folder'?'编辑文件夹':'编辑标签') : (simpleDialog==='folder'?'新建文件夹':'新建标签')"></h2>
         <form @submit.prevent="saveSimple()" class="space-y-4">
-          <div><label class="mb-1.5 block text-xs font-medium text-gray-600 dark:text-gray-300">名称</label><input x-model="simpleName" class="field" placeholder="输入名称" /></div>
+          <div><label class="mb-1.5 block text-xs font-medium text-gray-600 dark:text-gray-300">名称</label><input x-model="simpleName" class="field" :placeholder="simpleDialog==='folder'?'输入文件夹名':'输入标签名'" /><p x-show="simpleEditingId && simpleDialog==='tag'" class="mt-1.5 text-[11px] text-gray-400">修改名称与颜色后，所有关联书签会自动同步显示。</p></div>
           <template x-if="simpleDialog==='folder'">
             <div><label class="mb-1.5 block text-xs font-medium text-gray-600 dark:text-gray-300">上级文件夹</label><select x-model="simpleParent" class="field"><option value="">无（顶级）</option><template x-for="f in flatFolders.filter(x=>x.id!==simpleEditingId)" :key="f.id"><option :value="f.id" x-text="f.name"></option></template></select></div>
           </template>
           <template x-if="simpleDialog==='tag'">
             <div><label class="mb-1.5 block text-xs font-medium text-gray-600 dark:text-gray-300">颜色</label><input x-model="simpleColor" type="color" class="h-10 w-full cursor-pointer rounded-lg border border-gray-200 dark:border-gray-700 dark:bg-gray-800" /></div>
           </template>
-          <div class="flex justify-end gap-2"><button type="button" @click="simpleDialog=false" class="rounded-lg px-4 py-2 text-sm text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800">取消</button><button type="submit" class="rounded-lg bg-[#3B49DF] px-4 py-2 text-sm font-medium text-white" x-text="simpleEditingId?'保存':'创建'"></button></div>
+          <div class="flex justify-end gap-2"><button type="button" @click="simpleDialog=false" class="rounded-lg px-4 py-2 text-sm text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800">取消</button><button type="submit" class="rounded-lg bg-[#3B49DF] px-4 py-2 text-sm font-medium text-white hover:bg-[#2f3bc4]" x-text="simpleEditingId?'保存修改':'创建'"></button></div>
         </form>
       </div>
     </div>
@@ -599,6 +609,25 @@
                         </template>
                       </tbody>
                     </table>
+                  </div>
+                </div>
+
+                <div class="card">
+                  <div class="flex items-center justify-between gap-3">
+                    <div><h2 class="card-title">标签管理</h2><p class="mt-1 text-[11px] text-gray-400">重命名、改颜色或删除标签；删除只会解除关联，不会删除书签。</p></div>
+                    <button @click="openTagDialog()" class="btn-primary shrink-0"><i data-lucide="plus" class="mr-1 h-3.5 w-3.5"></i>新建标签</button>
+                  </div>
+                  <div class="mt-4 overflow-hidden rounded-lg border border-[#EAEAEA]">
+                    <template x-for="t in tags" :key="'mt'+t.id">
+                      <div class="flex items-center gap-3 border-t border-[#F2F2F2] px-3 py-2 first:border-t-0">
+                        <span class="h-2.5 w-2.5 shrink-0 rounded-full" :style="'background:'+(t.color||'#3B49DF')"></span>
+                        <span class="min-w-0 flex-1 truncate text-[12px] font-medium text-gray-700" x-text="'#'+t.name"></span>
+                        <span class="font-mono text-[10px] text-gray-400" x-text="tagCount(t.id)+' 条书签'"></span>
+                        <button @click="editTag(t)" title="编辑标签" class="rounded-md p-1.5 text-gray-400 hover:bg-gray-100 hover:text-[#3B49DF] dark:hover:bg-gray-700"><i data-lucide="pencil" class="h-3.5 w-3.5"></i></button>
+                        <button @click="deleteTag(t)" title="删除标签" class="rounded-md p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/30"><i data-lucide="trash-2" class="h-3.5 w-3.5"></i></button>
+                      </div>
+                    </template>
+                    <div x-show="tags.length===0" class="px-3 py-6 text-center text-[11px] text-gray-400">暂无标签，点击右上角新建</div>
                   </div>
                 </div>
               </div>

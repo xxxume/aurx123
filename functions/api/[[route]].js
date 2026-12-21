@@ -682,10 +682,13 @@ async function handleMutate(ctx, b) {
   } else {
     const name = String(data.name || '').replace(/^#/, '').slice(0, 60);
     if (!name) return fail('标签名不能为空');
-    const color = String(data.color || '#3B49DF').slice(0, 30);
+    // 颜色只允许 #RRGGBB(或缩写/带 alpha) 形式，避免被塞进 :style 的任意内容
+    const rawColor = String(data.color || '#3B49DF');
+    const color = /^#[0-9a-fA-F]{3,8}$/.test(rawColor) ? rawColor : '#3B49DF';
     if (targetId) {
       const t = d.tags.find(x => x.id === targetId);
       if (!t) return fail('标签不存在');
+      if (d.tags.some(x => x.id !== targetId && x.name === name)) return fail('标签名已存在');
       Object.assign(t, { name, color });
     } else {
       const existing = d.tags.find(t => t.name === name);

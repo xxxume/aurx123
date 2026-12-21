@@ -1011,26 +1011,49 @@
       },
 
       openFolderDialog() { this.simpleDialog = 'folder'; this.simpleEditingId = null; this.simpleName = ''; this.simpleParent = ''; this.simpleColor = '#3B49DF'; },
-      openTagDialog() { this.simpleDialog = 'tag'; this.simpleEditingId = null; this.simpleName = ''; this.simpleParent = ''; this.simpleColor = '#3B49DF'; },
+      // 传入标签对象即为编辑；不传则为新建
+      openTagDialog(t) {
+        this.simpleDialog = 'tag';
+        this.simpleEditingId = t ? t.id : null;
+        this.simpleName = t ? t.name : '';
+        this.simpleParent = '';
+        this.simpleColor = t ? (t.color || '#3B49DF') : '#3B49DF';
+      },
+      editTag(t) { this.folderManage = null; this.openTagDialog(t); },
+      async deleteTag(t) {
+        var n = this.tagCount(t.id);
+        var ok = await this.askConfirm(
+          '确定删除标签「#' + t.name + '」？' + (n ? '该标签会从 ' + n + ' 条书签上移除，书签本身不会被删除。' : '该标签当前未被使用。'),
+          { danger: true, title: '删除标签', confirmText: '确认删除' }
+        );
+        if (!ok) return;
+        try {
+          await this.api('/admin/mutate', { method: 'POST', body: { op: 'delete', kind: 'tag', data: { id: t.id } } });
+          if (this.view === 'tag' && String(this.tagId) === String(t.id)) this.selectView('all');
+          await this.loadData();
+          this.toastMsg('标签已删除');
+        } catch (e) { this.toastMsg(e.message); }
+      },
       async saveSimple() {
         if (!this.simpleName.trim()) return;
         var isFolder = this.simpleDialog === 'folder';
+        var editing = !!this.simpleEditingId;
         var data = isFolder
           ? { name: this.simpleName, parent_id: this.simpleParent || null, icon: 'folder', sort_order: 99 }
           : { name: this.simpleName, color: this.simpleColor };
-        if (this.simpleEditingId && isFolder) data.id = this.simpleEditingId;
+        if (editing) data.id = this.simpleEditingId;
         try {
           await this.api('/admin/mutate', {
             method: 'POST',
             body: {
-              op: this.simpleEditingId && isFolder ? 'update' : 'create',
+              op: editing ? 'update' : 'create',
               kind: isFolder ? 'folder' : 'tag',
               data: data
             }
           });
           this.simpleDialog = null;
           await this.loadData();
-          this.toastMsg(this.simpleEditingId && isFolder ? '文件夹已更新' : '创建成功');
+          this.toastMsg(editing ? (isFolder ? '文件夹已更新' : '标签已更新') : '创建成功');
         } catch (e) { this.toastMsg(e.message); }
       },
 
