@@ -246,8 +246,16 @@
       askConfirm(message, opts) {
         var self = this;
         opts = opts || {};
+        // 若上一个确认还没处理就又触发，先把旧的以「取消」结束，避免 Promise 永久挂起
+        if (this.confirmState) this.resolveConfirm(false);
         return new Promise(function (resolve) {
-          self.confirmState = { message: message, danger: !!opts.danger, resolve: resolve };
+          self.confirmState = {
+            message: message,
+            title: opts.title || '',
+            confirmText: opts.confirmText || '确定',
+            danger: !!opts.danger,
+            resolve: resolve
+          };
         });
       },
       resolveConfirm(yes) {
@@ -733,7 +741,7 @@
         } catch (e) { this.toastMsg('复制失败，请手动选中'); }
       },
       async removeBookmark(b) {
-        if (!await this.askConfirm('确定删除「' + b.title + '」？将移入回收站。', { danger: true })) return;
+        if (!await this.askConfirm('确定删除「' + b.title + '」？将移入回收站，可在回收站中恢复。', { danger: true, title: '删除书签', confirmText: '确认删除' })) return;
         try {
           await this.api('/admin/mutate', { method: 'POST', body: { op: 'delete', kind: 'bookmark', data: { id: b.id } } });
           await this.loadData();
@@ -826,7 +834,7 @@
       },
       async mergeGroup(group) {
         if (this.dupBusy) return;
-        if (!await this.askConfirm('保留第一条，合并其余 ' + (group.count - 1) + ' 条重复书签？标签与访问数会合并。')) return;
+        if (!await this.askConfirm('保留第一条，合并其余 ' + (group.count - 1) + ' 条重复书签？标签与访问数会合并。', { title: '合并重复书签', confirmText: '确认合并' })) return;
         this.dupBusy = true;
         try {
           var ids = group.items.map(function (x) { return x.id; });
@@ -860,7 +868,7 @@
       },
       async restoreBackup(item) {
         if (this.restoreBusy) return;
-        if (!await this.askConfirm('确定恢复到此备份？当前数据会被覆盖（建议先创建一份备份）。', { danger: true })) return;
+        if (!await this.askConfirm('确定恢复到此备份？当前数据会被覆盖（建议先创建一份备份）。', { danger: true, title: '恢复备份', confirmText: '确认恢复' })) return;
         this.restoreBusy = true;
         try {
           var r = await this.api('/admin/backup-restore', { method: 'POST', body: { id: item.id } });
@@ -1086,7 +1094,7 @@
       },
 
       // ---------- 批量操作 ----------
-      bulkAction(action) {
+      async bulkAction(action) {
         if (action === 'move') {
           this.bulkTargetFolder = '';
           this.bulkDialog = 'move';
@@ -1097,6 +1105,13 @@
           this.bulkPassword = '';
           this.bulkDialog = 'permission';
           return;
+        }
+        var n = this.selected.length;
+        if (!n) { this.toastMsg('请先选择书签'); return; }
+        if (action === 'delete') {
+          if (!await this.askConfirm('确定删除选中的 ' + n + ' 条书签？将移入回收站，可在回收站中恢复。', { danger: true, title: '批量删除', confirmText: '确认删除' })) return;
+        } else if (action === 'archive') {
+          if (!await this.askConfirm('确定归档选中的 ' + n + ' 条书签？归档后不在主列表显示。', { title: '批量归档', confirmText: '确认归档' })) return;
         }
         this.performBulk({ ids: this.selected.slice(), action: action });
       },

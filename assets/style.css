@@ -77,6 +77,13 @@ select.field { cursor: pointer; }
 }
 .unlock-card { animation: unlockIn .28s cubic-bezier(.2, .8, .2, 1); }
 
+/* 通用确认弹窗入场动画 */
+@keyframes confirmIn {
+  from { opacity: 0; transform: translateY(8px) scale(.97); }
+  to { opacity: 1; transform: none; }
+}
+.confirm-card { animation: confirmIn .2s cubic-bezier(.2, .8, .2, 1); }
+
 /* 图标尺寸兜底：Lucide 替换 <i> 为 <svg> 后继承类 */
 svg[data-lucide] { flex-shrink: 0; }
 
