@@ -267,6 +267,13 @@ function normalizeData(data) {
     b.pinned = b.pinned ? 1 : 0;
     b.archived = b.archived ? 1 : 0;
     b.trashed = b.trashed ? 1 : 0;
+    // 稍后读 / 访问统计 / 排序 / 链接体检字段（向后兼容旧数据，缺失即补默认值）
+    b.read_later = b.read_later ? 1 : 0;
+    b.visit_count = Number.isFinite(Number(b.visit_count)) && Number(b.visit_count) > 0 ? Math.floor(Number(b.visit_count)) : 0;
+    b.last_visited = typeof b.last_visited === 'string' ? b.last_visited : '';
+    b.sort_order = Number.isFinite(Number(b.sort_order)) ? Number(b.sort_order) : 0;
+    b.link_status = ['ok', 'dead', 'error'].includes(b.link_status) ? b.link_status : '';
+    b.link_checked_at = typeof b.link_checked_at === 'string' ? b.link_checked_at : '';
   }
   if (!data.seq || typeof data.seq !== 'object') {
     const max = (arr) => arr.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0);
@@ -601,32 +608,45 @@ async function handleMutate(ctx, b) {
 
   let targetId = id;
   if (kind === 'bookmark') {
-    // 统一规范化：无协议自动补 https://，危险协议拒绝；与前端 safeUrl 保持一致。
-    const normalizedUrl = normalizeUrl(data.url).slice(0, 2000);
-    if (!normalizedUrl) return fail('链接无效或协议不被允许');
-    const fields = {
-      title: String(data.title || '').slice(0, 300),
-      url: normalizedUrl,
-      description: String(data.description || '').slice(0, 1000),
-      favicon: String(data.favicon || '').slice(0, 500),
-      folder_id: data.folder_id ? Number(data.folder_id) : null,
-      starred: data.starred ? 1 : 0,
-      pinned: data.pinned ? 1 : 0,
-      archived: data.archived ? 1 : 0,
-      trashed: data.trashed ? 1 : 0
-    };
-    if (!fields.title) return fail('标题不能为空');
-    const wanted = Array.isArray(data.tag_ids) ? data.tag_ids.map(Number).filter(Boolean) : [];
+    // 仅更新请求中实际出现的字段（支持 toggle 类局部更新，无需回传全量对象）。
+    const has = k => Object.prototype.hasOwnProperty.call(data, k);
+    const fields = {};
+    if (has('title')) fields.title = String(data.title || '').slice(0, 300);
+    if (has('url')) {
+      // 统一规范化：无协议自动补 https://，危险协议拒绝；与前端 safeUrl 保持一致。
+      const normalizedUrl = normalizeUrl(data.url).slice(0, 2000);
+      if (!normalizedUrl) return fail('链接无效或协议不被允许');
+      fields.url = normalizedUrl;
+    }
+    if (has('description')) fields.description = String(data.description || '').slice(0, 1000);
+    if (has('favicon')) fields.favicon = String(data.favicon || '').slice(0, 500);
+    if (has('folder_id')) fields.folder_id = data.folder_id ? Number(data.folder_id) : null;
+    for (const flag of ['starred', 'pinned', 'archived', 'trashed', 'read_later']) {
+      if (has(flag)) fields[flag] = data[flag] ? 1 : 0;
+    }
+    if (has('sort_order')) fields.sort_order = clampInt(data.sort_order, 0, 999999, 0);
+    if (has('visit_count')) fields.visit_count = Math.max(0, Math.floor(Number(data.visit_count) || 0));
+    if (has('last_visited')) fields.last_visited = String(data.last_visited || '').slice(0, 40);
+    if (has('link_status')) fields.link_status = ['ok', 'dead', 'error'].includes(data.link_status) ? data.link_status : '';
+    if (has('link_checked_at')) fields.link_checked_at = String(data.link_checked_at || '').slice(0, 40);
+    const wanted = has('tag_ids') && Array.isArray(data.tag_ids) ? data.tag_ids.map(Number).filter(Boolean) : null;
     if (targetId) {
       const bk = d.bookmarks.find(x => x.id === targetId);
       if (!bk) return fail('书签不存在');
       Object.assign(bk, fields);
-      bk.tag_ids = wanted;
+      if (wanted) bk.tag_ids = wanted;
       bk.updated_at = new Date().toISOString();
     } else {
+      if (!fields.title || !fields.url) return fail('标题与链接不能为空');
       targetId = nextId(ctx, 'bookmark');
       const now = new Date().toISOString();
-      d.bookmarks.push({ id: targetId, ...fields, tag_ids: wanted, created_at: now, updated_at: now });
+      d.bookmarks.push({
+        id: targetId, title: fields.title, url: fields.url,
+        description: '', favicon: '', folder_id: null,
+        starred: 0, pinned: 0, archived: 0, trashed: 0, read_later: 0,
+        visit_count: 0, last_visited: '', sort_order: 0, link_status: '', link_checked_at: '',
+        ...fields, tag_ids: wanted || [], created_at: now, updated_at: now
+      });
     }
   } else if (kind === 'folder') {
     const name = String(data.name || '').slice(0, 120);
@@ -938,6 +958,262 @@ async function handleExport(ctx) {
   });
 }
 
+// ============================================================
+// 扩展功能：元信息抓取 / 链接体检 / 访问统计 / 去重 / 排序 / 备份
+// ============================================================
+
+// SSRF 防护：仅允许公网 http(s)，拒绝内网/回环/链路本地/云元数据地址。
+function isPublicHttpUrl(raw) {
+  const u = normalizeUrl(raw);
+  if (!u) return null;
+  let parsed;
+  try { parsed = new URL(u); } catch { return null; }
+  if (!['http:', 'https:'].includes(parsed.protocol)) return null;
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '0.0.0.0') return null;
+  // IPv4 私网段
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4) {
+    const a = +ipv4[1], b = +ipv4[2];
+    if (a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)) return null;
+  }
+  // IPv6 唯一本地 / 链路本地
+  if (/^fe[89ab]/i.test(host) || /^f[cd]/i.test(host)) return null;
+  return u;
+}
+
+// 抓取目标页面的 title / description / favicon；失败时返回空字段而非报错。
+async function handleFetchMeta(ctx, b) {
+  const denied = requireAdmin(ctx);
+  if (denied) return denied;
+  const url = isPublicHttpUrl(b.url);
+  if (!url) return fail('链接无效或不被允许');
+  const ac = new AbortController();
+  const timer = setTimeout(() => { try { ac.abort(); } catch { /* noop */ } }, 6000);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; BookmarkHub/1.0)', Accept: 'text/html,application/xhtml+xml' },
+      redirect: 'follow', signal: ac.signal, cache: 'no-store'
+    });
+    if (!res.ok) return json({ ok: true, title: '', description: '', favicon: '' });
+    const html = (await res.text()).slice(0, 300000);
+    const decode = s => String(s || '')
+      .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"').replace(/&#39;/gi, "'").replace(/&#x([0-9a-f]+);/gi, (_, h) => { try { return String.fromCodePoint(parseInt(h, 16)); } catch { return ''; } })
+      .replace(/&#(\d+);/g, (_, d) => { try { return String.fromCodePoint(parseInt(d, 10)); } catch { return ''; } })
+      .replace(/\s+/g, ' ').trim();
+    let title = '';
+    const tm = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html);
+    if (tm) title = decode(tm[1].replace(/<[^>]+>/g, '')).slice(0, 300);
+    let description = '';
+    const dm = /<meta\b[^>]*\bname\s*=\s*["']?description["']?[^>]*\bcontent\s*=\s*["']([^"']*)["']/i.exec(html)
+      || /<meta\b[^>]*\bcontent\s*=\s*["']([^"']*)["'][^>]*\bname\s*=\s*["']?description["']?/i.exec(html);
+    if (dm) description = decode(dm[1]).slice(0, 1000);
+    let favicon = '';
+    const im = /<link\b[^>]*\brel\s*=\s*["'][^"']*icon[^"']*["'][^>]*\bhref\s*=\s*["']([^"']+)["']/i.exec(html)
+      || /<link\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*\brel\s*=\s*["'][^"']*icon[^"']*["']/i.exec(html);
+    if (im) {
+      try { favicon = new URL(decode(im[1]), url).toString().slice(0, 500); } catch { /* noop */ }
+    }
+    return json({ ok: true, title, description, favicon });
+  } catch (e) {
+    return json({ ok: true, title: '', description: '', favicon: '', error: '抓取失败' });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// 批量链接体检：HEAD（失败降级 GET），返回每条状态；管理员主动触发，不自动写库。
+async function handleCheckLinks(ctx, b) {
+  const denied = requireAdmin(ctx);
+  if (denied) return denied;
+  const ids = Array.isArray(b.ids) ? b.ids.map(Number).filter(Boolean) : [];
+  const targets = ids.length
+    ? ctx.data.bookmarks.filter(x => ids.includes(x.id))
+    : ctx.data.bookmarks.filter(x => !x.archived && !x.trashed);
+  const results = [];
+  for (const bk of targets.slice(0, 200)) {
+    const url = isPublicHttpUrl(bk.url);
+    if (!url) { results.push({ id: bk.id, status: 0, state: 'error' }); continue; }
+    const ac = new AbortController();
+    const timer = setTimeout(() => { try { ac.abort(); } catch { /* noop */ } }, 5000);
+    try {
+      let res = await fetch(url, { method: 'HEAD', headers: { 'User-Agent': 'Mozilla/5.0 (compatible; BookmarkHub/1.0)' }, redirect: 'follow', signal: ac.signal, cache: 'no-store' });
+      if (res.status === 405 || res.status === 403 || res.status === 501) {
+        res = await fetch(url, { method: 'GET', headers: { Range: 'bytes=0-0', 'User-Agent': 'Mozilla/5.0 (compatible; BookmarkHub/1.0)' }, redirect: 'follow', signal: ac.signal, cache: 'no-store' });
+      }
+      try { await res.body?.cancel(); } catch { /* noop */ }
+      const status = res.status;
+      results.push({ id: bk.id, status, state: status >= 400 ? 'dead' : 'ok' });
+    } catch (e) {
+      results.push({ id: bk.id, status: 0, state: 'error' });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  // 体检结果一次性写回（手动触发，写入频率低）
+  const now = new Date().toISOString();
+  const map = new Map(results.map(r => [r.id, r]));
+  for (const bk of ctx.data.bookmarks) {
+    const r = map.get(bk.id);
+    if (r) { bk.link_status = r.state; bk.link_checked_at = now; }
+  }
+  await saveData(ctx);
+  const dead = results.filter(r => r.state === 'dead' || r.state === 'error').length;
+  return json({ ok: true, checked: results.length, dead, results });
+}
+
+// 记录访问：公开接口（访客点击也要计数），仅累加计数，不写任何可读内容。
+// 支持 {id, n} 单条累加；一次请求一条，前端已做节流合并。
+async function handleTrackVisit(ctx, b) {
+  const id = Number(b.id || 0);
+  if (!id) return fail('参数错误');
+  const bk = ctx.data.bookmarks.find(x => x.id === id && !x.trashed && !x.archived);
+  if (!bk) return json({ ok: true });
+  const n = Math.min(100, Math.max(1, Math.floor(Number(b.n) || 1)));
+  bk.visit_count = (Number(bk.visit_count) || 0) + n;
+  bk.last_visited = new Date().toISOString();
+  await saveData(ctx);
+  return json({ ok: true });
+}
+
+function urlKey(raw) {
+  let s = String(raw || '').toLowerCase().trim();
+  s = s.replace(/^https?:\/\//, '').replace(/^www\./, '');
+  s = s.split(/[?#]/)[0].replace(/\/+$/, '');
+  return s;
+}
+
+// 重复分析（只读）：按规范化 URL 分组，供管理员审阅。
+async function handleDuplicates(ctx) {
+  const denied = requireAdmin(ctx);
+  if (denied) return denied;
+  const groups = new Map();
+  for (const bk of ctx.data.bookmarks) {
+    if (bk.trashed || bk.archived) continue;
+    const key = urlKey(bk.url);
+    if (!key) continue;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({ id: bk.id, title: bk.title, url: bk.url });
+  }
+  const dup = [...groups.entries()].filter(([, arr]) => arr.length > 1)
+    .map(([key, arr]) => ({ key, count: arr.length, items: arr }))
+    .sort((a, b2) => b2.count - a.count);
+  return json({ ok: true, groups: dup, total: dup.reduce((n, g) => n + g.count - 1, 0) });
+}
+
+// 合并重复：保留 keep，其余并入 keep 后删除（真删，非回收站）。
+async function handleDedupe(ctx, b) {
+  const denied = requireAdmin(ctx);
+  if (denied) return denied;
+  const keep = Number(b.keep || 0);
+  const ids = Array.isArray(b.ids) ? b.ids.map(Number).filter(n => n && n !== keep) : [];
+  const keeper = ctx.data.bookmarks.find(x => x.id === keep);
+  if (!keeper || !ids.length) return fail('参数错误');
+  keeper.tag_ids = [...new Set([...(keeper.tag_ids || []), ...ctx.data.bookmarks.filter(x => ids.includes(x.id)).flatMap(x => x.tag_ids || [])])];
+  keeper.visit_count = (Number(keeper.visit_count) || 0) + ctx.data.bookmarks.filter(x => ids.includes(x.id)).reduce((n, x) => n + (Number(x.visit_count) || 0), 0);
+  ctx.data.bookmarks = ctx.data.bookmarks.filter(x => !ids.includes(x.id));
+  ctx.data.permissions = ctx.data.permissions.filter(p => !(p.target_type === 'bookmark' && ids.includes(Number(p.target_id))));
+  await saveData(ctx);
+  return json({ ok: true, removed: ids.length });
+}
+
+// 重排序 / 移动到文件夹：接收 [{id, sort_order, folder_id?}]。
+async function handleReorder(ctx, b) {
+  const denied = requireAdmin(ctx);
+  if (denied) return denied;
+  const items = Array.isArray(b.items) ? b.items : [];
+  if (!items.length) return fail('参数错误');
+  for (const it of items) {
+    const bk = ctx.data.bookmarks.find(x => x.id === Number(it.id));
+    if (!bk) continue;
+    if (Object.prototype.hasOwnProperty.call(it, 'sort_order')) bk.sort_order = clampInt(it.sort_order, 0, 999999, 0);
+    if (Object.prototype.hasOwnProperty.call(it, 'folder_id')) bk.folder_id = it.folder_id ? Number(it.folder_id) : null;
+  }
+  await saveData(ctx);
+  return json({ ok: true, affected: items.length });
+}
+
+// ---------- 备份与恢复（快照存到 WebDAV 同目录的独立文件） ----------
+function backupConfig(cfg) {
+  const name = 'bookmark-hub-backups.json';
+  return { ...cfg, target: cfg.base + '/' + name, file: name };
+}
+async function davGetBackup(cfg) {
+  const res = await fetch(cfg.base + '/bookmark-hub-backups.json', {
+    method: 'GET', headers: davHeaders(cfg), cache: 'no-store'
+  });
+  if (res.status === 404) return { format: 'bookmark-hub-backups', items: [] };
+  if (!res.ok) throw new Error('读取备份失败：HTTP ' + res.status);
+  const txt = await res.text();
+  if (!txt.trim()) return { format: 'bookmark-hub-backups', items: [] };
+  try { return JSON.parse(txt); } catch { return { format: 'bookmark-hub-backups', items: [] }; }
+}
+async function davPutBackup(cfg, data) {
+  const res = await fetch(cfg.base + '/bookmark-hub-backups.json', {
+    method: 'PUT',
+    headers: davHeaders(cfg, { 'Content-Type': 'application/json; charset=utf-8' }),
+    body: JSON.stringify(data)
+  });
+  if (!res.ok && res.status !== 200 && res.status !== 201 && res.status !== 204) throw new Error('写入备份失败：HTTP ' + res.status);
+  return true;
+}
+
+async function handleBackupCreate(ctx, b) {
+  const denied = requireAdmin(ctx);
+  if (denied) return denied;
+  const store = await davGetBackup(ctx.cfg);
+  if (!Array.isArray(store.items)) store.items = [];
+  const snap = buildSnapshot(ctx);
+  const item = {
+    id: 'bk_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
+    created_at: new Date().toISOString(),
+    label: String(b.label || '').slice(0, 80) || ('手动备份 · ' + new Date().toLocaleString('zh-CN')),
+    bookmarks: ctx.data.bookmarks.length,
+    snapshot: snap
+  };
+  store.items.unshift(item);
+  store.items = store.items.slice(0, 10); // 最多保留 10 份
+  store.format = 'bookmark-hub-backups';
+  store.updated_at = new Date().toISOString();
+  await davPutBackup(ctx.cfg, store);
+  return json({ ok: true, id: item.id, count: store.items.length });
+}
+
+async function handleBackupList(ctx) {
+  const denied = requireAdmin(ctx);
+  if (denied) return denied;
+  const store = await davGetBackup(ctx.cfg);
+  const items = Array.isArray(store.items) ? store.items : [];
+  return json({
+    ok: true,
+    items: items.map(x => ({ id: x.id, created_at: x.created_at, label: x.label, bookmarks: x.bookmarks }))
+  });
+}
+
+async function handleBackupRestore(ctx, b) {
+  const denied = requireAdmin(ctx);
+  if (denied) return denied;
+  const id = String(b.id || '');
+  if (!id) return fail('参数错误');
+  const store = await davGetBackup(ctx.cfg);
+  const item = (store.items || []).find(x => x.id === id);
+  if (!item || !item.snapshot) return fail('备份不存在');
+  const snap = item.snapshot;
+  if (!Array.isArray(snap.bookmarks)) return fail('备份数据损坏');
+  // 用快照覆盖主数据（保留 seq 结构）
+  ctx.data.folders = Array.isArray(snap.folders) ? snap.folders : [];
+  ctx.data.tags = Array.isArray(snap.tags) ? snap.tags : [];
+  ctx.data.bookmarks = snap.bookmarks;
+  ctx.data.permissions = Array.isArray(snap.permissions) ? snap.permissions : [];
+  if (snap.settings) ctx.data.settings = snap.settings;
+  if (snap.seq) ctx.data.seq = snap.seq;
+  normalizeData(ctx.data);
+  await saveData(ctx);
+  return json({ ok: true, restored: ctx.data.bookmarks.length });
+}
+
 // ---------- 路由分发 ----------
 const routes = [
   ['POST', '/auth/login', handleLogin],
@@ -954,7 +1230,16 @@ const routes = [
   ['GET', '/admin/dav-check', handleDavSyncCheck],
   ['POST', '/admin/bulk', handleBulk],
   ['POST', '/admin/import', handleImport],
-  ['GET', '/admin/export', handleExport]
+  ['GET', '/admin/export', handleExport],
+  ['POST', '/admin/fetch-meta', handleFetchMeta],
+  ['POST', '/admin/check-links', handleCheckLinks],
+  ['POST', '/admin/track-visit', handleTrackVisit],
+  ['GET', '/admin/duplicates', handleDuplicates],
+  ['POST', '/admin/dedupe', handleDedupe],
+  ['POST', '/admin/reorder', handleReorder],
+  ['POST', '/admin/backup-create', handleBackupCreate],
+  ['GET', '/admin/backups', handleBackupList],
+  ['POST', '/admin/backup-restore', handleBackupRestore]
 ];
 
 // 单 isolate 内串行化读-改-写，避免并发覆盖（同一请求链原子化）
@@ -979,7 +1264,7 @@ export async function onRequest(context) {
     if (!route) return fail('接口不存在：' + method + ' ' + path, 404, 'NOT_FOUND');
     const payload = method === 'POST' ? await body(request) : {};
     // 会写库的路由必须基于 WebDAV 最新数据操作，避免多 isolate 下用陈旧缓存覆盖他人写入。
-    const WRITE_ROUTES = new Set(['/admin/mutate', '/admin/settings', '/admin/permission', '/admin/bulk', '/admin/import']);
+    const WRITE_ROUTES = new Set(['/admin/mutate', '/admin/settings', '/admin/permission', '/admin/bulk', '/admin/import', '/admin/check-links', '/admin/track-visit', '/admin/dedupe', '/admin/reorder', '/admin/backup-create', '/admin/backup-restore']);
     const needFresh = method === 'POST' && WRITE_ROUTES.has(path);
     return await serialize(async () => {
       const ctx = await buildContext(env, request, needFresh);

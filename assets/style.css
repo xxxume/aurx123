@@ -77,3 +77,64 @@ svg[data-lucide] { flex-shrink: 0; }
 
 /* 轻量过渡 */
 button, a, input, select, textarea { transition-timing-function: cubic-bezier(.2, .8, .2, 1); }
+
+/* ============================================================
+   深色模式：覆盖 Tailwind 硬编码的浅色工具类（无需逐个改 HTML）
+   ============================================================ */
+:root.dark { color-scheme: dark; }
+.dark body,
+.dark .bg-white { background-color: #0F1115 !important; color: #E5E7EB; }
+.dark .bg-\[\#F7F7F8\],
+.dark .bg-\[\#FAFAFB\],
+.dark .bg-gray-50,
+.dark .bg-gray-50\/70,
+.dark .bg-gray-100 { background-color: #171A21 !important; }
+.dark .bg-\[\#EAEAEA\],
+.dark .bg-\[\#F2F2F2\],
+.dark .bg-\[\#F0F0F0\],
+.dark .bg-gray-200 { background-color: #262A35 !important; }
+.dark .text-gray-900,
+.dark .text-gray-800 { color: #F3F4F6 !important; }
+.dark .text-gray-700 { color: #D1D5DB !important; }
+.dark .text-gray-600 { color: #B6BCC8 !important; }
+.dark .text-gray-500 { color: #9CA3AF !important; }
+.dark .text-gray-400 { color: #7C8494 !important; }
+.dark .text-gray-300 { color: #6B7280 !important; }
+.dark .border-\[\#EAEAEA\],
+.dark .border-\[\#F2F2F2\],
+.dark .border-gray-200,
+.dark .border-gray-100 { border-color: #2A2E3A !important; }
+.dark .border-\[\#F0F0F0\] { border-color: #2A2E3A !important; }
+.dark .divide-gray-100 > * + * { border-color: #2A2E3A; }
+.dark .hover\:bg-gray-100:hover { background-color: #222634 !important; }
+.dark .hover\:bg-gray-50:hover { background-color: #1B1E26 !important; }
+.dark .hover\:bg-gray-200\/60:hover { background-color: #262A35 !important; }
+.dark .field {
+  background-color: #171A21; border-color: #2A2E3A; color: #E5E7EB;
+}
+.dark .field::placeholder { color: #6B7280; }
+.dark .field:focus { border-color: #3B49DF; box-shadow: 0 0 0 3px rgba(59,73,223,.2); }
+.dark select.field, .dark select { background-color: #171A21; color: #D1D5DB; border-color: #2A2E3A; }
+.dark .btn-secondary { background-color: #171A21; border-color: #2A2E3A; color: #D1D5DB; }
+.dark .btn-secondary:hover { background-color: #222634; }
+.dark .card { background-color: #14171D; border-color: #2A2E3A; }
+.dark .card-title { color: #F3F4F6; }
+.dark .unlock-card { background-color: rgba(30,33,42,.75); border-color: rgba(255,255,255,.08); }
+.dark kbd { background-color: #171A21; border-color: #2A2E3A; }
+.dark .bg-\[\#E6E8F8\] { background-color: #2A3166 !important; }
+.dark .text-\[\#3B49DF\] { color: #9AA6FF !important; }
+
+/* 吸顶工具栏 / 玻璃态 */
+.dark .bg-white\/95 { background-color: rgba(15,17,21,.92) !important; }
+.dark .bg-white\/70,
+.dark .bg-white\/90 { background-color: rgba(30,33,42,.9) !important; }
+.dark .bg-gray-800\/60 { background-color: rgba(23,26,33,.6) !important; }
+
+/* 加载遮罩在深色下也跟随 */
+.dark .fixed.inset-0.z-\[100\] { background-color: #0F1115; }
+
+/* 命令面板高亮项 */
+.cmd-item.active { outline: none; }
+
+/* 拖拽中的书签轻微透明 */
+[draggable="true"]:active { opacity: .6; }
