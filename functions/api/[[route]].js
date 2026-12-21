@@ -704,9 +704,8 @@ async function handleMutate(ctx, b) {
   return json({ ok: true, id: targetId });
 }
 
-async function handleSettings(ctx, b) {
-  const denied = requireAdmin(ctx);
-  if (denied) return denied;
+// 应用站点设置到内存（不落盘），供单条保存与整页统一保存复用
+async function applySettings(ctx, b) {
   const allowed = ['site_name', 'owner_name', 'owner_avatar', 'access_mode', 'favicon_mode'];
   for (const k of allowed) {
     if (Object.prototype.hasOwnProperty.call(b, k)) {
@@ -721,18 +720,15 @@ async function handleSettings(ctx, b) {
     if (p) ctx.settings.global_guest_password = await hashPassword(p);
   }
   ctx.mode = ['public', 'hybrid', 'private'].includes(ctx.settings.access_mode) ? ctx.settings.access_mode : 'hybrid';
-  await saveData(ctx);
-  return json({ ok: true });
 }
 
-async function handlePermission(ctx, b) {
-  const denied = requireAdmin(ctx);
-  if (denied) return denied;
+// 只校验并准备一条权限变更，不修改数据；便于整页保存时先全量校验再一次性落盘
+async function preparePermission(ctx, b) {
   const type = String(b.target_type || '');
   const id = Number(b.target_id || 0);
   const visibility = String(b.visibility || 'public');
-  if (!['folder', 'tag', 'bookmark'].includes(type) || !id) return fail('参数错误');
-  if (!['public', 'global_password', 'independent', 'admin_only'].includes(visibility)) return fail('无效权限');
+  if (!['folder', 'tag', 'bookmark'].includes(type) || !id) return { error: '参数错误' };
+  if (!['public', 'global_password', 'independent', 'admin_only'].includes(visibility)) return { error: '无效权限' };
   let hash = '';
   if (visibility === 'independent') {
     const p = String(b.password || '');
@@ -740,14 +736,59 @@ async function handlePermission(ctx, b) {
       const old = findPerm(ctx, type, id);
       hash = old?.password_hash || '';
     } else hash = await hashPassword(p);
-    if (!hash) return fail('请设置独立解锁密码');
+    if (!hash) return { error: '请为「' + type + ':' + id + '」设置独立解锁密码' };
   }
-  setPerm(ctx, type, id, visibility, hash);
-  if (visibility === 'global_password' && b.password) {
-    ctx.settings.global_guest_password = await hashPassword(b.password);
-  }
+  return { item: { type, id, visibility, hash, guestPassword: visibility === 'global_password' ? String(b.password || '') : '' } };
+}
+
+async function commitPermission(ctx, it) {
+  setPerm(ctx, it.type, it.id, it.visibility, it.hash);
+  if (it.guestPassword) ctx.settings.global_guest_password = await hashPassword(it.guestPassword);
+}
+
+async function handleSettings(ctx, b) {
+  const denied = requireAdmin(ctx);
+  if (denied) return denied;
+  await applySettings(ctx, b);
   await saveData(ctx);
   return json({ ok: true });
+}
+
+async function handlePermission(ctx, b) {
+  const denied = requireAdmin(ctx);
+  if (denied) return denied;
+  const p = await preparePermission(ctx, b);
+  if (p.error) return fail(p.error);
+  await commitPermission(ctx, p.item);
+  await saveData(ctx);
+  return json({ ok: true });
+}
+
+// 访客与分级权限整页统一保存：设置 + 多条权限变更，一次 WebDAV 写入。
+// 先全部校验通过再改内存，避免中途失败留下半截数据被缓存写回。
+const MAX_PERMISSION_ITEMS = 200;
+const MAX_PASSWORD_HASHES = 10;
+async function handleAccessSave(ctx, b) {
+  const denied = requireAdmin(ctx);
+  if (denied) return denied;
+  const raw = Array.isArray(b.permissions) ? b.permissions.slice(0, MAX_PERMISSION_ITEMS) : [];
+  // 先统计需要做的 PBKDF2 次数，超限时直接拒绝，避免任何昂贵计算
+  let hashCount = 0;
+  for (const it of raw) {
+    if (String(it.password || '') && ['independent', 'global_password'].includes(String(it.visibility || ''))) hashCount++;
+  }
+  if (b.settings && String(b.settings.global_guest_password || '')) hashCount++;
+  if (hashCount > MAX_PASSWORD_HASHES) return fail('一次最多设置 ' + MAX_PASSWORD_HASHES + ' 个新密码，请分批保存');
+  const prepared = [];
+  for (const it of raw) {
+    const p = await preparePermission(ctx, it);
+    if (p.error) return fail(p.error);
+    prepared.push(p.item);
+  }
+  if (b.settings && typeof b.settings === 'object') await applySettings(ctx, b.settings);
+  for (const it of prepared) await commitPermission(ctx, it);
+  await saveData(ctx);
+  return json({ ok: true, saved: prepared.length });
 }
 
 async function handleDavStatus(ctx) {
@@ -809,6 +850,18 @@ async function handleBulk(ctx, b) {
     for (const bk of ctx.data.bookmarks) if (idSet.has(bk.id)) bk.trashed = 1;
   } else if (action === 'archive') {
     for (const bk of ctx.data.bookmarks) if (idSet.has(bk.id)) bk.archived = 1;
+  } else if (action === 'restore' || action === 'unarchive') {
+    // 恢复回收站条目只清 trashed；archived 保持原值，从归档删除的条目会回到归档而非主列表。
+    const now = new Date().toISOString();
+    for (const bk of ctx.data.bookmarks) {
+      if (!idSet.has(bk.id)) continue;
+      if (action === 'restore') bk.trashed = 0; else bk.archived = 0;
+      bk.updated_at = now;
+    }
+  } else if (action === 'purge') {
+    // 彻底删除：物理移除并清理对应书签权限，仅管理员可调。
+    ctx.data.bookmarks = ctx.data.bookmarks.filter(bk => !idSet.has(bk.id));
+    ctx.data.permissions = ctx.data.permissions.filter(p => !(p.target_type === 'bookmark' && idSet.has(Number(p.target_id))));
   } else if (action === 'move') {
     const folderId = b.folder_id ? Number(b.folder_id) : null;
     for (const bk of ctx.data.bookmarks) if (idSet.has(bk.id)) bk.folder_id = folderId;
@@ -1043,44 +1096,57 @@ async function handleFetchMeta(ctx, b) {
   }
 }
 
-// 批量链接体检：HEAD（失败降级 GET），返回每条状态；管理员主动触发，不自动写库。
+// 批量链接体检：HEAD（失败降级 GET），返回每条状态；管理员主动触发，不自动定时执行。
+// 关键：Workers Free 每次 invocation 只有 50 个子请求（重定向链也计入），
+// 因此单次最多 20 条、并发 4，前端按 20 条一批分批调用，避免 "Too many subrequests" 导致 500。
+const CHECK_BATCH_LIMIT = 20;
+const CHECK_CONCURRENCY = 4;
+const CHECK_TIMEOUT_MS = 3500;
+
+async function probeLink(bk) {
+  const url = isPublicHttpUrl(bk.url);
+  if (!url) return { id: bk.id, status: 0, state: 'error' };
+  const ac = new AbortController();
+  const timer = setTimeout(() => { try { ac.abort(); } catch { /* noop */ } }, CHECK_TIMEOUT_MS);
+  try {
+    const ua = 'Mozilla/5.0 (compatible; BookmarkHub/1.0)';
+    let res = await fetch(url, { method: 'HEAD', headers: { 'User-Agent': ua }, redirect: 'follow', signal: ac.signal, cache: 'no-store' });
+    if (res.status === 405 || res.status === 403 || res.status === 501) {
+      res = await fetch(url, { method: 'GET', headers: { Range: 'bytes=0-0', 'User-Agent': ua }, redirect: 'follow', signal: ac.signal, cache: 'no-store' });
+    }
+    try { await res.body?.cancel(); } catch { /* noop */ }
+    return { id: bk.id, status: res.status, state: res.status >= 400 ? 'dead' : 'ok' };
+  } catch (e) {
+    return { id: bk.id, status: 0, state: 'error' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function handleCheckLinks(ctx, b) {
   const denied = requireAdmin(ctx);
   if (denied) return denied;
   const ids = Array.isArray(b.ids) ? b.ids.map(Number).filter(Boolean) : [];
-  const targets = ids.length
+  const pool = ids.length
     ? ctx.data.bookmarks.filter(x => ids.includes(x.id) && x.kind !== 'script')
     : ctx.data.bookmarks.filter(x => !x.archived && !x.trashed && x.kind !== 'script');
+  const targets = pool.slice(0, CHECK_BATCH_LIMIT);
   const results = [];
-  for (const bk of targets.slice(0, 200)) {
-    const url = isPublicHttpUrl(bk.url);
-    if (!url) { results.push({ id: bk.id, status: 0, state: 'error' }); continue; }
-    const ac = new AbortController();
-    const timer = setTimeout(() => { try { ac.abort(); } catch { /* noop */ } }, 5000);
-    try {
-      let res = await fetch(url, { method: 'HEAD', headers: { 'User-Agent': 'Mozilla/5.0 (compatible; BookmarkHub/1.0)' }, redirect: 'follow', signal: ac.signal, cache: 'no-store' });
-      if (res.status === 405 || res.status === 403 || res.status === 501) {
-        res = await fetch(url, { method: 'GET', headers: { Range: 'bytes=0-0', 'User-Agent': 'Mozilla/5.0 (compatible; BookmarkHub/1.0)' }, redirect: 'follow', signal: ac.signal, cache: 'no-store' });
-      }
-      try { await res.body?.cancel(); } catch { /* noop */ }
-      const status = res.status;
-      results.push({ id: bk.id, status, state: status >= 400 ? 'dead' : 'ok' });
-    } catch (e) {
-      results.push({ id: bk.id, status: 0, state: 'error' });
-    } finally {
-      clearTimeout(timer);
-    }
+  for (let i = 0; i < targets.length; i += CHECK_CONCURRENCY) {
+    const part = await Promise.all(targets.slice(i, i + CHECK_CONCURRENCY).map(probeLink));
+    results.push(...part);
   }
-  // 体检结果一次性写回（手动触发，写入频率低）
+  // 体检结果一次性写回（手动触发，写入频率低）；写回失败不应让已得出的检测结果整批报 500。
   const now = new Date().toISOString();
   const map = new Map(results.map(r => [r.id, r]));
   for (const bk of ctx.data.bookmarks) {
     const r = map.get(bk.id);
     if (r) { bk.link_status = r.state; bk.link_checked_at = now; }
   }
-  await saveData(ctx);
+  let warning = '';
+  try { await saveData(ctx); } catch (e) { warning = '检测结果未能写回 WebDAV'; }
   const dead = results.filter(r => r.state === 'dead' || r.state === 'error').length;
-  return json({ ok: true, checked: results.length, dead, results });
+  return json({ ok: true, checked: results.length, dead, results, remaining: pool.length - targets.length, warning });
 }
 
 // 记录访问：公开接口（访客点击也要计数），仅累加计数，不写任何可读内容。
@@ -1245,6 +1311,7 @@ const routes = [
   ['POST', '/admin/mutate', handleMutate],
   ['POST', '/admin/settings', handleSettings],
   ['POST', '/admin/permission', handlePermission],
+  ['POST', '/admin/access-save', handleAccessSave],
   ['GET', '/admin/dav-status', handleDavStatus],
   ['GET', '/admin/dav-check', handleDavSyncCheck],
   ['POST', '/admin/bulk', handleBulk],
@@ -1283,7 +1350,7 @@ export async function onRequest(context) {
     if (!route) return fail('接口不存在：' + method + ' ' + path, 404, 'NOT_FOUND');
     const payload = method === 'POST' ? await body(request) : {};
     // 会写库的路由必须基于 WebDAV 最新数据操作，避免多 isolate 下用陈旧缓存覆盖他人写入。
-    const WRITE_ROUTES = new Set(['/admin/mutate', '/admin/settings', '/admin/permission', '/admin/bulk', '/admin/import', '/admin/check-links', '/admin/track-visit', '/admin/dedupe', '/admin/reorder', '/admin/backup-create', '/admin/backup-restore']);
+    const WRITE_ROUTES = new Set(['/admin/mutate', '/admin/settings', '/admin/permission', '/admin/access-save', '/admin/bulk', '/admin/import', '/admin/check-links', '/admin/track-visit', '/admin/dedupe', '/admin/reorder', '/admin/backup-create', '/admin/backup-restore']);
     const needFresh = method === 'POST' && WRITE_ROUTES.has(path);
     return await serialize(async () => {
       const ctx = await buildContext(env, request, needFresh);

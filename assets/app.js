@@ -112,7 +112,8 @@
       settingsForm: { site_name: '', owner_name: '', owner_avatar: '', access_mode: 'hybrid', global_guest_password: '', favicon_mode: 'large' },
       settingsSaved: false,
       saving: false,
-      savingPermId: null,
+      accessBusy: false,
+      _accessBaseline: '',
       permissionRows: [],
       allBookmarks: [],
 
@@ -131,6 +132,7 @@
       // 链接体检
       checkBusy: false,
       checkResult: null,
+      checkProgress: '',
       // 去重
       dupLoading: false,
       dupGroups: [],
@@ -352,17 +354,36 @@
           for (var i = 0; i < this.permissions.length; i++) pm[this.permissions[i].target_type + ':' + this.permissions[i].target_id] = this.permissions[i];
           var rows = [];
           this.folders.forEach(function (f) {
-            rows.push({ type: 'folder', id: f.id, name: f.name, visibility: (pm['folder:' + f.id] || {}).visibility || 'public', password: '' });
+            rows.push({ type: 'folder', id: f.id, name: f.name, visibility: (pm['folder:' + f.id] || {}).visibility || 'public', password: '', dirty: false });
           });
           this.tags.forEach(function (t) {
-            rows.push({ type: 'tag', id: t.id, name: '#' + t.name, visibility: (pm['tag:' + t.id] || {}).visibility || 'public', password: '' });
+            rows.push({ type: 'tag', id: t.id, name: '#' + t.name, visibility: (pm['tag:' + t.id] || {}).visibility || 'public', password: '', dirty: false });
           });
           this.permissionRows = rows;
+          this._accessBaseline = this._accessSnapshot();
           this.allBookmarks = this.bookmarks.slice();
         }
       },
 
       // ---------- 计算属性 ----------
+      // 访客与权限页：统一编辑、一次性保存
+      _accessSnapshot() {
+        var f = this.settingsForm;
+        return JSON.stringify({
+          site_name: f.site_name, owner_name: f.owner_name, owner_avatar: f.owner_avatar,
+          access_mode: f.access_mode, favicon_mode: f.favicon_mode
+        });
+      },
+      get accessDirty() {
+        if (!this._accessBaseline) return false;
+        return this._accessSnapshot() !== this._accessBaseline || !!this.settingsForm.global_guest_password;
+      },
+      get dirtyPermCount() {
+        return this.permissionRows.filter(function (r) { return r.dirty; }).length;
+      },
+      get accessChangeCount() {
+        return this.dirtyPermCount + (this.accessDirty ? 1 : 0);
+      },
       get faviconMode() {
         var m = (this.siteSettings && this.siteSettings.favicon_mode)
           || (this.settingsForm && this.settingsForm.favicon_mode) || 'large';
@@ -743,9 +764,32 @@
       async removeBookmark(b) {
         if (!await this.askConfirm('确定删除「' + b.title + '」？将移入回收站，可在回收站中恢复。', { danger: true, title: '删除书签', confirmText: '确认删除' })) return;
         try {
-          await this.api('/admin/mutate', { method: 'POST', body: { op: 'delete', kind: 'bookmark', data: { id: b.id } } });
+          // 软删除：与批量删除一致地打 trashed 标记，保证提示中的「可在回收站中恢复」真实有效
+          await this.api('/admin/bulk', { method: 'POST', body: { ids: [b.id], action: 'delete' } });
           await this.loadData();
           this.toastMsg('已移入回收站');
+        } catch (e) { this.toastMsg(e.message); }
+      },
+      async restoreBookmark(b) {
+        try {
+          await this.api('/admin/bulk', { method: 'POST', body: { ids: [b.id], action: 'restore' } });
+          await this.loadData();
+          this.toastMsg(b.archived ? '已恢复（归档中）' : '已恢复');
+        } catch (e) { this.toastMsg(e.message); }
+      },
+      async unarchiveBookmark(b) {
+        try {
+          await this.api('/admin/bulk', { method: 'POST', body: { ids: [b.id], action: 'unarchive' } });
+          await this.loadData();
+          this.toastMsg('已取消归档');
+        } catch (e) { this.toastMsg(e.message); }
+      },
+      async purgeBookmark(b) {
+        if (!await this.askConfirm('确定彻底删除「' + b.title + '」？此操作不可恢复。', { danger: true, title: '彻底删除', confirmText: '永久删除' })) return;
+        try {
+          await this.api('/admin/bulk', { method: 'POST', body: { ids: [b.id], action: 'purge' } });
+          await this.loadData();
+          this.toastMsg('已彻底删除');
         } catch (e) { this.toastMsg(e.message); }
       },
       async toggleStar(b) {
@@ -811,15 +855,30 @@
       // ---------- 链接体检 ----------
       async checkLinks() {
         if (this.checkBusy) return;
+        // Workers Free 每次调用有 50 个子请求上限，服务端单批最多 20 条；前端按 20 条分批请求。
+        var BATCH = 20;
+        var ids = this.bookmarks.filter(function (b) {
+          return b.kind !== 'script' && !b.archived && !b.trashed && b.url;
+        }).map(function (b) { return b.id; });
+        if (!ids.length) { this.toastMsg('没有可检测的网页书签'); return; }
         this.checkBusy = true; this.checkResult = null;
-        this.toastMsg('正在检测链接，请稍候…');
+        var batches = Math.ceil(ids.length / BATCH), total = 0, dead = 0, failed = 0;
         try {
-          var r = await this.api('/admin/check-links', { method: 'POST', body: {} });
-          this.checkResult = { checked: r.checked, dead: r.dead };
+          for (var i = 0; i < batches; i++) {
+            var part = ids.slice(i * BATCH, (i + 1) * BATCH);
+            this.checkProgress = '正在检测 ' + (i * BATCH + 1) + '–' + (i * BATCH + part.length) + ' / ' + ids.length + '…';
+            try {
+              var r = await this.api('/admin/check-links', { method: 'POST', body: { ids: part } });
+              total += Number(r.checked) || 0;
+              dead += Number(r.dead) || 0;
+              if (r.warning) failed++;
+            } catch (e) { failed++; } // 单批失败不中断其余批次
+          }
+          this.checkResult = { checked: total, dead: dead };
           await this.loadData();
-          this.toastMsg('检测完成：' + r.checked + ' 条，异常 ' + r.dead + ' 条');
+          this.toastMsg('检测完成：' + total + ' 条，异常 ' + dead + ' 条' + (failed ? '（' + failed + ' 批未完全成功）' : ''));
         } catch (e) { this.toastMsg('检测失败：' + e.message); }
-        finally { this.checkBusy = false; }
+        finally { this.checkBusy = false; this.checkProgress = ''; }
       },
 
       // ---------- 重复检测与合并 ----------
@@ -1135,6 +1194,8 @@
           if (!await this.askConfirm('确定删除选中的 ' + n + ' 条书签？将移入回收站，可在回收站中恢复。', { danger: true, title: '批量删除', confirmText: '确认删除' })) return;
         } else if (action === 'archive') {
           if (!await this.askConfirm('确定归档选中的 ' + n + ' 条书签？归档后不在主列表显示。', { title: '批量归档', confirmText: '确认归档' })) return;
+        } else if (action === 'purge') {
+          if (!await this.askConfirm('确定彻底删除选中的 ' + n + ' 条书签？此操作不可恢复。', { danger: true, title: '彻底删除', confirmText: '永久删除' })) return;
         }
         this.performBulk({ ids: this.selected.slice(), action: action });
       },
@@ -1190,6 +1251,7 @@
           this.siteName = this.settingsForm.site_name || this.siteName;
           this.ownerName = this.settingsForm.owner_name || this.ownerName;
           this.avatar = this.settingsForm.owner_avatar || this.avatar;
+          this._accessBaseline = this._accessSnapshot();
           this.settingsSaved = true;
           this.toastMsg('✓ 设置已保存');
           var self = this;
@@ -1197,26 +1259,61 @@
         } catch (e) { this.toastMsg('保存失败：' + e.message); }
         finally { this.saving = false; }
       },
-      setPermField(row, field, value) { row[field] = value; },
-      async savePermission(row) {
-        if (this.saving) return;
-        this.saving = true;
-        this.savingPermId = row.type + ':' + row.id;
-        this.toastMsg('正在保存权限…');
+      // 权限矩阵：只标记脏数据，由「保存更改」统一提交
+      setPermField(row, field, value) {
+        if (row[field] === value) return;
+        row[field] = value;
+        row.dirty = true;
+      },
+      async resetAccess() {
+        if (this.accessBusy) return;
+        try { await this.loadData(); this.toastMsg('已放弃未保存的更改'); }
+        catch (e) { this.toastMsg('重载失败：' + e.message); }
+      },
+      async saveAccess() {
+        if (this.accessBusy) return;
+        var dirty = this.permissionRows.filter(function (r) { return r.dirty; });
+        var settings = this.accessDirty ? Object.assign({}, this.settingsForm) : null;
+        if (!dirty.length && !settings) { this.toastMsg('没有需要保存的更改'); return; }
+        this.accessBusy = true;
         try {
-          await this.api('/admin/permission', {
-            method: 'POST',
-            body: { target_type: row.type, target_id: row.id, visibility: row.visibility, password: row.password || '' }
+          var payload = {
+            permissions: dirty.map(function (r) {
+              return { target_type: r.type, target_id: r.id, visibility: r.visibility, password: r.password || '' };
+            })
+          };
+          if (settings) payload.settings = settings;
+          await this.api('/admin/access-save', { method: 'POST', body: payload });
+          // 本地同步，避免保存后再次拉取全量数据
+          var self = this;
+          dirty.forEach(function (r) {
+            var key = r.type + ':' + r.id;
+            var perm = self.permissions.find(function (p) { return p.target_type + ':' + p.target_id === key; });
+            if (perm) perm.visibility = r.visibility;
+            else self.permissions.push({ target_type: r.type, target_id: r.id, visibility: r.visibility });
+            r.password = '';
+            r.dirty = false;
           });
-          row.password = '';
-          // 本地同步权限状态，不重新拉全量数据
-          var key = row.type + ':' + row.id;
-          var perm = this.permissions.find(function (p) { return p.target_type + ':' + p.target_id === key; });
-          if (perm) perm.visibility = row.visibility;
-          else this.permissions.push({ target_type: row.type, target_id: row.id, visibility: row.visibility });
-          this.toastMsg('✓ 权限已更新');
+          if (settings) {
+            this.siteSettings = Object.assign({}, this.siteSettings, {
+              site_name: this.settingsForm.site_name,
+              owner_name: this.settingsForm.owner_name,
+              owner_avatar: this.settingsForm.owner_avatar,
+              access_mode: this.settingsForm.access_mode,
+              favicon_mode: this.settingsForm.favicon_mode
+            });
+            this.siteName = this.settingsForm.site_name || this.siteName;
+            this.ownerName = this.settingsForm.owner_name || this.ownerName;
+            this.avatar = this.settingsForm.owner_avatar || this.avatar;
+            this.settingsForm.global_guest_password = '';
+          }
+          this._accessBaseline = this._accessSnapshot();
+          this.settingsSaved = true;
+          this.toastMsg('✓ 已保存 ' + (dirty.length + (settings ? 1 : 0)) + ' 项更改');
+          var self2 = this;
+          setTimeout(function () { self2.settingsSaved = false; }, 2200);
         } catch (e) { this.toastMsg('保存失败：' + e.message); }
-        finally { this.saving = false; this.savingPermId = null; }
+        finally { this.accessBusy = false; }
       },
 
       async davStatus() {

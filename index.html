@@ -305,11 +305,14 @@
                         </div>
                         <span class="shrink-0 font-mono text-[10px] text-gray-300" x-text="relativeTime(b.created_at)"></span>
                         <div x-show="isAdmin" class="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
-                          <button x-show="b.kind==='script'" @click="copyScript(b)" class="rounded p-1.5 text-gray-400 hover:bg-[#E6E8F8] hover:text-[#3B49DF] dark:hover:bg-gray-700" title="复制脚本"><i data-lucide="copy" class="h-3.5 w-3.5"></i></button>
-                          <button @click="toggleLater(b)" class="rounded p-1.5 text-gray-400 hover:bg-gray-100 hover:text-[#3B49DF] dark:hover:bg-gray-700" title="稍后读"><i data-lucide="bookmark-check" class="h-3.5 w-3.5" :class="b.read_later?'text-[#3B49DF]':''"></i></button>
-                          <button @click="toggleStar(b)" class="rounded p-1.5 text-gray-400 hover:bg-gray-100 hover:text-amber-500 dark:hover:bg-gray-700" title="星标"><i data-lucide="star" class="h-3.5 w-3.5" :class="b.starred?'fill-amber-400 text-amber-400':''"></i></button>
-                          <button @click="openBookmarkDialog(b)" class="rounded p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-700" title="编辑"><i data-lucide="pencil" class="h-3.5 w-3.5"></i></button>
-                          <button @click="removeBookmark(b)" class="rounded p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/30" title="删除"><i data-lucide="trash-2" class="h-3.5 w-3.5"></i></button>
+                          <button x-show="view==='trash'" @click="restoreBookmark(b)" class="rounded p-1.5 text-gray-400 hover:bg-[#E6E8F8] hover:text-[#3B49DF] dark:hover:bg-gray-700" title="恢复"><i data-lucide="rotate-ccw" class="h-3.5 w-3.5"></i></button>
+                          <button x-show="view==='archive'" @click="unarchiveBookmark(b)" class="rounded p-1.5 text-gray-400 hover:bg-[#E6E8F8] hover:text-[#3B49DF] dark:hover:bg-gray-700" title="取消归档"><i data-lucide="archive-restore" class="h-3.5 w-3.5"></i></button>
+                          <button x-show="view!=='trash' && view!=='archive' && b.kind==='script'" @click="copyScript(b)" class="rounded p-1.5 text-gray-400 hover:bg-[#E6E8F8] hover:text-[#3B49DF] dark:hover:bg-gray-700" title="复制脚本"><i data-lucide="copy" class="h-3.5 w-3.5"></i></button>
+                          <button x-show="view!=='trash' && view!=='archive'" @click="toggleLater(b)" class="rounded p-1.5 text-gray-400 hover:bg-gray-100 hover:text-[#3B49DF] dark:hover:bg-gray-700" title="稍后读"><i data-lucide="bookmark-check" class="h-3.5 w-3.5" :class="b.read_later?'text-[#3B49DF]':''"></i></button>
+                          <button x-show="view!=='trash' && view!=='archive'" @click="toggleStar(b)" class="rounded p-1.5 text-gray-400 hover:bg-gray-100 hover:text-amber-500 dark:hover:bg-gray-700" title="星标"><i data-lucide="star" class="h-3.5 w-3.5" :class="b.starred?'fill-amber-400 text-amber-400':''"></i></button>
+                          <button x-show="view!=='trash' && view!=='archive'" @click="openBookmarkDialog(b)" class="rounded p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-700" title="编辑"><i data-lucide="pencil" class="h-3.5 w-3.5"></i></button>
+                          <button x-show="view!=='trash' && view!=='archive'" @click="removeBookmark(b)" class="rounded p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/30" title="删除"><i data-lucide="trash-2" class="h-3.5 w-3.5"></i></button>
+                          <button x-show="view==='trash' || view==='archive'" @click="purgeBookmark(b)" class="rounded p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/30" title="彻底删除"><i data-lucide="trash-2" class="h-3.5 w-3.5"></i></button>
                         </div>
                       </div>
                     </template>
@@ -344,10 +347,13 @@
                           <template x-for="tid in (b.tag_ids||[])" :key="tid"><span class="rounded px-1.5 py-0.5 text-[9.5px] font-medium" :style="'background:'+hexA(tagColor(tid),0.1)+';color:'+tagColor(tid)" x-text="'#'+tagName(tid)"></span></template>
                         </div>
                         <div x-show="isAdmin" class="mt-3 flex gap-1 border-t border-[#F2F2F2] pt-2 opacity-0 transition group-hover:opacity-100 dark:border-gray-800">
-                          <button x-show="b.kind==='script'" @click="copyScript(b)" class="rounded p-1 text-gray-400 hover:bg-[#E6E8F8] hover:text-[#3B49DF] dark:hover:bg-gray-700" title="复制脚本"><i data-lucide="copy" class="h-3 w-3"></i></button>
-                          <button @click="toggleLater(b)" class="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-[#3B49DF] dark:hover:bg-gray-700" title="稍后读"><i data-lucide="bookmark-check" class="h-3 w-3"></i></button>
-                          <button @click="openBookmarkDialog(b)" class="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-700"><i data-lucide="pencil" class="h-3 w-3"></i></button>
-                          <button @click="removeBookmark(b)" class="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/30"><i data-lucide="trash-2" class="h-3 w-3"></i></button>
+                          <button x-show="view==='trash'" @click="restoreBookmark(b)" class="rounded p-1 text-gray-400 hover:bg-[#E6E8F8] hover:text-[#3B49DF] dark:hover:bg-gray-700" title="恢复"><i data-lucide="rotate-ccw" class="h-3 w-3"></i></button>
+                          <button x-show="view==='archive'" @click="unarchiveBookmark(b)" class="rounded p-1 text-gray-400 hover:bg-[#E6E8F8] hover:text-[#3B49DF] dark:hover:bg-gray-700" title="取消归档"><i data-lucide="archive-restore" class="h-3 w-3"></i></button>
+                          <button x-show="view!=='trash' && view!=='archive' && b.kind==='script'" @click="copyScript(b)" class="rounded p-1 text-gray-400 hover:bg-[#E6E8F8] hover:text-[#3B49DF] dark:hover:bg-gray-700" title="复制脚本"><i data-lucide="copy" class="h-3 w-3"></i></button>
+                          <button x-show="view!=='trash' && view!=='archive'" @click="toggleLater(b)" class="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-[#3B49DF] dark:hover:bg-gray-700" title="稍后读"><i data-lucide="bookmark-check" class="h-3 w-3"></i></button>
+                          <button x-show="view!=='trash' && view!=='archive'" @click="openBookmarkDialog(b)" class="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-700"><i data-lucide="pencil" class="h-3 w-3"></i></button>
+                          <button x-show="view!=='trash' && view!=='archive'" @click="removeBookmark(b)" class="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/30"><i data-lucide="trash-2" class="h-3 w-3"></i></button>
+                          <button x-show="view==='trash' || view==='archive'" @click="purgeBookmark(b)" class="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/30" title="彻底删除"><i data-lucide="trash-2" class="h-3 w-3"></i></button>
                         </div>
                       </div>
                     </template>
@@ -367,10 +373,13 @@
       <span class="text-xs font-medium text-gray-700 dark:text-gray-200">已选 <span class="font-mono text-[#3B49DF]" x-text="selected.length"></span> 项</span>
       <button @click="selectAllVisible()" class="rounded-lg px-2 py-1.5 text-xs text-[#3B49DF] hover:bg-[#E6E8F8] dark:hover:bg-gray-700">全选当前</button>
       <div class="h-5 w-px bg-gray-200 dark:bg-gray-700"></div>
-      <button @click="bulkAction('permission')" class="rounded-lg px-2.5 py-1.5 text-xs text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700">改权限</button>
-      <button @click="bulkAction('move')" class="rounded-lg px-2.5 py-1.5 text-xs text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700">移动</button>
-      <button @click="bulkAction('archive')" class="rounded-lg px-2.5 py-1.5 text-xs text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700">归档</button>
-      <button @click="bulkAction('delete')" class="rounded-lg px-2.5 py-1.5 text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30">删除</button>
+      <button x-show="view==='trash'" @click="bulkAction('restore')" class="rounded-lg px-2.5 py-1.5 text-xs font-medium text-[#3B49DF] hover:bg-[#E6E8F8] dark:hover:bg-gray-700">恢复</button>
+      <button x-show="view==='archive'" @click="bulkAction('unarchive')" class="rounded-lg px-2.5 py-1.5 text-xs font-medium text-[#3B49DF] hover:bg-[#E6E8F8] dark:hover:bg-gray-700">取消归档</button>
+      <button x-show="view==='trash' || view==='archive'" @click="bulkAction('purge')" class="rounded-lg px-2.5 py-1.5 text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30">彻底删除</button>
+      <button x-show="view!=='trash' && view!=='archive'" @click="bulkAction('permission')" class="rounded-lg px-2.5 py-1.5 text-xs text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700">改权限</button>
+      <button x-show="view!=='trash' && view!=='archive'" @click="bulkAction('move')" class="rounded-lg px-2.5 py-1.5 text-xs text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700">移动</button>
+      <button x-show="view!=='trash' && view!=='archive'" @click="bulkAction('archive')" class="rounded-lg px-2.5 py-1.5 text-xs text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700">归档</button>
+      <button x-show="view!=='trash' && view!=='archive'" @click="bulkAction('delete')" class="rounded-lg px-2.5 py-1.5 text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30">删除</button>
       <button @click="selected=[]" class="rounded-lg p-1 text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700"><i data-lucide="x" class="h-3.5 w-3.5"></i></button>
     </div>
   </template>
@@ -574,7 +583,14 @@
             <!-- 访客与权限 -->
             <template x-if="settingsTab==='access'">
               <div class="space-y-5">
-                <div><h1 class="text-xl font-semibold text-gray-900">访客与分级权限</h1><p class="mt-1 text-xs text-gray-500">控制哪些内容对访客可见，服务端强制隔离未授权数据。</p></div>
+                <div class="flex items-start justify-between gap-3">
+                  <div><h1 class="text-xl font-semibold text-gray-900">访客与分级权限</h1><p class="mt-1 text-xs text-gray-500">控制哪些内容对访客可见，服务端强制隔离未授权数据。修改后统一保存即可。</p></div>
+                  <div class="flex shrink-0 items-center gap-2">
+                    <span x-show="accessChangeCount" class="rounded-full bg-amber-50 px-2.5 py-1 text-[10.5px] font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-300" x-text="accessChangeCount+' 项未保存'"></span>
+                    <button x-show="accessChangeCount" @click="resetAccess()" :disabled="accessBusy" class="rounded-lg border border-gray-200 px-3 py-1.5 text-[11px] font-medium text-gray-600 hover:bg-gray-50 disabled:opacity-60 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800">放弃更改</button>
+                    <button @click="saveAccess()" :disabled="accessBusy || !accessChangeCount" class="btn-primary disabled:cursor-not-allowed disabled:opacity-50" x-text="accessBusy?'保存中…':(settingsSaved?'✓ 已保存':'保存更改')">保存更改</button>
+                  </div>
+                </div>
                 <div class="card">
                   <h2 class="card-title">全站访问模式</h2>
                   <div class="mt-3 grid grid-cols-3 gap-2">
@@ -588,27 +604,32 @@
                     <label class="mb-1.5 block text-xs font-medium text-gray-600">全局访客密码（用于「全局密码」权限项）</label>
                     <input x-model="settingsForm.global_guest_password" type="password" placeholder="留空则不修改" class="field max-w-[320px]" />
                   </div>
-                  <div class="mt-4 flex items-center justify-end gap-2"><span x-show="saving" class="flex items-center gap-1.5 text-[11px] text-gray-400"><span class="inline-block h-3 w-3 animate-spin rounded-full border-2 border-gray-300 border-t-[#3B49DF]"></span>保存中…</span><button @click="saveSettings()" :disabled="saving" class="btn-primary disabled:opacity-60 disabled:cursor-not-allowed" x-text="saving?'保存中…':(settingsSaved?'✓ 已保存':'保存设置')">保存设置</button></div>
+                  <p class="mt-4 text-[10.5px] text-gray-400">此处修改与下方权限矩阵一起，由页面右上角「保存更改」统一提交。</p>
                 </div>
 
                 <div class="card">
                   <h2 class="card-title">权限矩阵</h2>
-                  <p class="mt-1 text-[11px] text-gray-400">逐一设置文件夹与标签的可见性及解锁密码。</p>
+                  <p class="mt-1 text-[11px] text-gray-400">自由调整文件夹与标签的可见性及解锁密码，改完统一保存；已修改的行会高亮标记。</p>
                   <div class="mt-4 overflow-hidden rounded-lg border border-[#EAEAEA]">
                     <table class="w-full text-left text-[11.5px]">
-                      <thead class="bg-gray-50 text-gray-500"><tr><th class="px-3 py-2 font-medium">资源</th><th class="px-3 py-2 font-medium">类型</th><th class="px-3 py-2 font-medium">可见性</th><th class="px-3 py-2 font-medium">解锁密码</th><th class="px-3 py-2"></th></tr></thead>
+                      <thead class="bg-gray-50 text-gray-500"><tr><th class="px-3 py-2 font-medium">资源</th><th class="px-3 py-2 font-medium">类型</th><th class="px-3 py-2 font-medium">可见性</th><th class="px-3 py-2 font-medium">解锁密码</th><th class="px-3 py-2 font-medium">状态</th></tr></thead>
                       <tbody>
                         <template x-for="row in permissionRows" :key="row.type+row.id">
-                          <tr class="border-t border-[#F2F2F2]">
+                          <tr class="border-t border-[#F2F2F2] transition" :class="row.dirty ? 'bg-[#F5F6FE] dark:bg-[#3B49DF]/10' : ''">
                             <td class="px-3 py-2 font-medium text-gray-700" x-text="row.name"></td>
                             <td class="px-3 py-2 text-gray-400" x-text="row.type==='folder'?'文件夹':'标签'"></td>
                             <td class="px-3 py-2"><select :value="row.visibility" @change="setPermField(row,'visibility',$event.target.value)" class="cursor-pointer rounded-md border border-gray-200 bg-white px-2 py-1 text-[11px] text-gray-700 outline-none transition focus:border-[#3B49DF] focus:ring-2 focus:ring-[#3B49DF]/10 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"><option value="public">公开</option><option value="global_password">全局访客密码</option><option value="independent">独立密码</option><option value="admin_only">仅管理员</option></select></td>
                             <td class="px-3 py-2"><input :value="row.password||''" @input="setPermField(row,'password',$event.target.value)" :disabled="row.visibility!=='independent'" type="text" placeholder="—" class="w-28 rounded-md border border-gray-200 bg-white px-2 py-1 text-[11px] text-gray-700 outline-none transition focus:border-[#3B49DF] focus:ring-2 focus:ring-[#3B49DF]/10 disabled:bg-gray-50 disabled:text-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:disabled:bg-gray-900" /></td>
-                            <td class="px-3 py-2"><button @click="savePermission(row)" :disabled="saving" class="rounded-md bg-[#3B49DF] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2f3bc4] disabled:opacity-60 disabled:cursor-not-allowed" x-text="savingPermId===row.type+':'+row.id?'…':'应用'">应用</button></td>
+                            <td class="px-3 py-2"><span x-show="row.dirty" class="inline-flex items-center gap-1 rounded-md bg-[#E6E8F8] px-2 py-0.5 text-[10px] font-medium text-[#3B49DF] dark:bg-[#3B49DF]/25 dark:text-[#9AA6FF]"><i data-lucide="pencil" class="h-2.5 w-2.5"></i>待保存</span><span x-show="!row.dirty" class="text-[10px] text-gray-300 dark:text-gray-600">—</span></td>
                           </tr>
                         </template>
                       </tbody>
                     </table>
+                  </div>
+                  <div class="mt-4 flex items-center justify-end gap-2 border-t border-[#F0F0F0] pt-4">
+                    <span x-show="accessChangeCount" class="mr-auto text-[11px] text-amber-600 dark:text-amber-300" x-text="'有 '+accessChangeCount+' 项更改尚未保存'"></span>
+                    <button x-show="accessChangeCount" @click="resetAccess()" :disabled="accessBusy" class="rounded-lg border border-gray-200 px-3 py-1.5 text-[11px] font-medium text-gray-600 hover:bg-gray-50 disabled:opacity-60 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800">放弃更改</button>
+                    <button @click="saveAccess()" :disabled="accessBusy || !accessChangeCount" class="btn-primary disabled:cursor-not-allowed disabled:opacity-50" x-text="accessBusy?'保存中…':(settingsSaved?'✓ 已保存':'保存更改')">保存更改</button>
                   </div>
                 </div>
 
@@ -728,9 +749,10 @@
 
                 <div class="card">
                   <div class="flex items-center justify-between">
-                    <div><h2 class="card-title">失效链接检测</h2><p class="mt-1 text-[11px] text-gray-400">手动触发，逐条访问书签并检查状态码；结果会标记在书签上。</p></div>
+                    <div><h2 class="card-title">失效链接检测</h2><p class="mt-1 text-[11px] text-gray-400">手动触发：服务端用 HEAD（必要时降级 GET）检查 HTTP 状态码，每批 20 条；结果标记在书签上。</p></div>
                     <button @click="checkLinks()" :disabled="checkBusy" class="btn-primary disabled:opacity-60" x-text="checkBusy?'检测中…':'开始检测'">开始检测</button>
                   </div>
+                  <div x-show="checkProgress" class="mt-4 flex items-center gap-2 rounded-xl border border-[#E6E8F8] bg-[#F5F6FE] px-4 py-2.5 text-[11.5px] text-[#3B49DF] dark:border-[#3B49DF]/30 dark:bg-[#3B49DF]/10 dark:text-[#9AA6FF]"><span class="inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent"></span><span x-text="checkProgress"></span></div>
                   <div x-show="checkResult" class="mt-4 flex gap-3 rounded-xl border border-[#EAEAEA] bg-[#FAFAFB] px-4 py-3 text-[12px] dark:border-gray-700 dark:bg-gray-800">
                     <span class="text-gray-600 dark:text-gray-300">已检测 <b class="text-[#3B49DF]" x-text="checkResult&&checkResult.checked"></b> 条</span>
                     <span class="text-gray-600 dark:text-gray-300">异常 <b class="text-red-500" x-text="checkResult&&checkResult.dead"></b> 条</span>
