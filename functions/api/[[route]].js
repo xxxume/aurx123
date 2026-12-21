@@ -355,8 +355,11 @@ function canSee(perm, ctx) {
   if (ctx.mode === 'private') return false;
   const v = perm?.visibility || 'public';
   if (v === 'public') return true;
-  if (v === 'global_password') return ctx.unlocks.has('global');
-  if (v === 'independent') return ctx.unlocks.has((perm.target_type || '') + ':' + perm.target_id);
+  // 解锁票据按「目标自身」签发，'global' 仅是显式全站解锁的通用票据。
+  // 这样解锁一个文件夹不会连带解锁其他使用同一全局密码的文件夹。
+  const targetKey = (perm.target_type || '') + ':' + perm.target_id;
+  if (v === 'global_password') return ctx.unlocks.has('global') || ctx.unlocks.has(targetKey);
+  if (v === 'independent') return ctx.unlocks.has(targetKey);
   return false;
 }
 function isLocked(perm, ctx) {
@@ -365,8 +368,9 @@ function isLocked(perm, ctx) {
   if (ctx.mode === 'private') return true;
   const v = perm?.visibility || 'public';
   if (v === 'public') return false;
-  if (v === 'global_password') return !ctx.unlocks.has('global');
-  if (v === 'independent') return !ctx.unlocks.has((perm.target_type || '') + ':' + perm.target_id);
+  const targetKey = (perm.target_type || '') + ':' + perm.target_id;
+  if (v === 'global_password') return !(ctx.unlocks.has('global') || ctx.unlocks.has(targetKey));
+  if (v === 'independent') return !ctx.unlocks.has(targetKey);
   return v === 'admin_only';
 }
 function findPerm(ctx, type, id) {
@@ -453,29 +457,27 @@ async function handleUnlock(ctx, b) {
     valid = !!stored && await verifyPassword(b.password, stored);
     key = 'global';
   } else if (['folder', 'tag', 'bookmark'].includes(type) && id > 0) {
-    // 从目标自身开始，沿文件夹 parent 链向上查找最近一条「可解锁」权限。
-    // 这样子文件夹继承父文件夹的独立密码，访客点子文件夹也能用同一个密码解锁。
+    // 沿文件夹 parent 链向上查找最近一条「可解锁」权限，仅用于校验密码。
+    // 解锁票据始终按「目标自身」签发，避免解锁一个文件夹连带解锁整条父链或其他文件夹。
     let p = findPerm(ctx, type, id);
-    let keyType = type;
-    let keyId = id;
+    let cursor = id;
     let guard = 0;
     // 仅当目标自身「没有」权限记录时才向上继承祖先密码；若自身已明确设置
     // （如 admin_only），则不可被祖先密码绕过。
     while (!p && type === 'folder' && guard++ < 100) {
-      const folder = ctx.data.folders.find(f => f.id === Number(keyId));
+      const folder = ctx.data.folders.find(f => f.id === Number(cursor));
       if (!folder || !folder.parent_id) break;
-      keyId = Number(folder.parent_id);
-      p = findPerm(ctx, 'folder', keyId);
+      cursor = Number(folder.parent_id);
+      p = findPerm(ctx, 'folder', cursor);
     }
     if (p && (p.visibility === 'independent' || p.visibility === 'global_password')) {
       if (p.visibility === 'global_password') {
         valid = await verifyPassword(b.password, ctx.settings.global_guest_password || '');
-        key = 'global';
       } else {
         valid = await verifyPassword(b.password, p.password_hash);
-        key = keyType + ':' + keyId;
       }
     }
+    key = type + ':' + id;
   }
   if (!valid) return fail('解锁密码错误', 401, 'BAD_PASSWORD');
   const unlocks = new Set(ctx.unlocks);
@@ -510,6 +512,9 @@ async function handleBootstrap(ctx) {
     changed = false;
     for (const f of folders) {
       if (flags['folder:' + f.id]) continue;
+      // 该文件夹被显式解锁时，不再从父文件夹继承锁定标记；
+      // 解锁范围严格限定为该文件夹及其子树，不影响父链上的兄弟文件夹。
+      if (ctx.unlocks.has('folder:' + f.id)) continue;
       const parent = f.parent_id ? folderById.get(Number(f.parent_id)) : null;
       if (parent && flags['folder:' + parent.id]) {
         flags['folder:' + f.id] = true;

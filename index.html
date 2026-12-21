@@ -303,11 +303,11 @@
                             <template x-for="tid in (b.tag_ids||[])" :key="tid"><span class="rounded px-1.5 py-px" :style="'background:'+hexA(tagColor(tid),0.1)+';color:'+tagColor(tid)" x-text="'#'+tagName(tid)"></span></template>
                           </div>
                         </div>
+                        <button x-show="b.kind==='script'" @click="copyScript(b)" class="shrink-0 rounded-md border border-gray-200 bg-white px-2 py-1 text-gray-400 transition hover:border-[#3B49DF] hover:text-[#3B49DF] dark:border-gray-700 dark:bg-gray-800 dark:hover:text-[#9AA6FF]" title="复制脚本" aria-label="复制脚本"><i data-lucide="copy" class="h-3.5 w-3.5"></i></button>
                         <span class="shrink-0 font-mono text-[10px] text-gray-300" x-text="relativeTime(b.created_at)"></span>
                         <div x-show="isAdmin" class="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
                           <button x-show="view==='trash'" @click="restoreBookmark(b)" class="rounded p-1.5 text-gray-400 hover:bg-[#E6E8F8] hover:text-[#3B49DF] dark:hover:bg-gray-700" title="恢复"><i data-lucide="rotate-ccw" class="h-3.5 w-3.5"></i></button>
                           <button x-show="view==='archive'" @click="unarchiveBookmark(b)" class="rounded p-1.5 text-gray-400 hover:bg-[#E6E8F8] hover:text-[#3B49DF] dark:hover:bg-gray-700" title="取消归档"><i data-lucide="archive-restore" class="h-3.5 w-3.5"></i></button>
-                          <button x-show="view!=='trash' && view!=='archive' && b.kind==='script'" @click="copyScript(b)" class="rounded p-1.5 text-gray-400 hover:bg-[#E6E8F8] hover:text-[#3B49DF] dark:hover:bg-gray-700" title="复制脚本"><i data-lucide="copy" class="h-3.5 w-3.5"></i></button>
                           <button x-show="view!=='trash' && view!=='archive'" @click="toggleLater(b)" class="rounded p-1.5 text-gray-400 hover:bg-gray-100 hover:text-[#3B49DF] dark:hover:bg-gray-700" title="稍后读"><i data-lucide="bookmark-check" class="h-3.5 w-3.5" :class="b.read_later?'text-[#3B49DF]':''"></i></button>
                           <button x-show="view!=='trash' && view!=='archive'" @click="toggleStar(b)" class="rounded p-1.5 text-gray-400 hover:bg-gray-100 hover:text-amber-500 dark:hover:bg-gray-700" title="星标"><i data-lucide="star" class="h-3.5 w-3.5" :class="b.starred?'fill-amber-400 text-amber-400':''"></i></button>
                           <button x-show="view!=='trash' && view!=='archive'" @click="openBookmarkDialog(b)" class="rounded p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-700" title="编辑"><i data-lucide="pencil" class="h-3.5 w-3.5"></i></button>
@@ -341,7 +341,10 @@
                             <i x-show="b.starred" data-lucide="star" class="h-3.5 w-3.5 fill-amber-400 text-amber-400"></i>
                           </div>
                         </div>
-                        <code x-show="b.kind==='script'" class="code-preview mt-2.5 block rounded-lg bg-gray-50 p-2 font-mono text-[10.5px] leading-relaxed text-gray-600 dark:bg-gray-800 dark:text-gray-300" x-text="b.code"></code>
+                        <div x-show="b.kind==='script'" class="relative mt-2.5">
+                          <code class="code-preview block rounded-lg bg-gray-50 p-2 pr-8 font-mono text-[10.5px] leading-relaxed text-gray-600 dark:bg-gray-800 dark:text-gray-300" x-text="b.code"></code>
+                          <button @click="copyScript(b)" class="absolute right-1.5 top-1.5 rounded-md border border-transparent bg-white/80 p-1 text-gray-400 transition hover:border-[#3B49DF] hover:text-[#3B49DF] dark:bg-gray-700/80 dark:hover:text-[#9AA6FF]" title="复制脚本" aria-label="复制脚本"><i data-lucide="copy" class="h-3 w-3"></i></button>
+                        </div>
                         <p x-show="b.kind!=='script'" class="mt-2.5 line-clamp-2 text-[11px] leading-relaxed text-gray-500 dark:text-gray-400" x-text="b.description||'暂无描述'"></p>
                         <div class="mt-3 flex flex-wrap items-center gap-1">
                           <template x-for="tid in (b.tag_ids||[])" :key="tid"><span class="rounded px-1.5 py-0.5 text-[9.5px] font-medium" :style="'background:'+hexA(tagColor(tid),0.1)+';color:'+tagColor(tid)" x-text="'#'+tagName(tid)"></span></template>
@@ -349,7 +352,6 @@
                         <div x-show="isAdmin" class="mt-3 flex gap-1 border-t border-[#F2F2F2] pt-2 opacity-0 transition group-hover:opacity-100 dark:border-gray-800">
                           <button x-show="view==='trash'" @click="restoreBookmark(b)" class="rounded p-1 text-gray-400 hover:bg-[#E6E8F8] hover:text-[#3B49DF] dark:hover:bg-gray-700" title="恢复"><i data-lucide="rotate-ccw" class="h-3 w-3"></i></button>
                           <button x-show="view==='archive'" @click="unarchiveBookmark(b)" class="rounded p-1 text-gray-400 hover:bg-[#E6E8F8] hover:text-[#3B49DF] dark:hover:bg-gray-700" title="取消归档"><i data-lucide="archive-restore" class="h-3 w-3"></i></button>
-                          <button x-show="view!=='trash' && view!=='archive' && b.kind==='script'" @click="copyScript(b)" class="rounded p-1 text-gray-400 hover:bg-[#E6E8F8] hover:text-[#3B49DF] dark:hover:bg-gray-700" title="复制脚本"><i data-lucide="copy" class="h-3 w-3"></i></button>
                           <button x-show="view!=='trash' && view!=='archive'" @click="toggleLater(b)" class="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-[#3B49DF] dark:hover:bg-gray-700" title="稍后读"><i data-lucide="bookmark-check" class="h-3 w-3"></i></button>
                           <button x-show="view!=='trash' && view!=='archive'" @click="openBookmarkDialog(b)" class="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-700"><i data-lucide="pencil" class="h-3 w-3"></i></button>
                           <button x-show="view!=='trash' && view!=='archive'" @click="removeBookmark(b)" class="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/30"><i data-lucide="trash-2" class="h-3 w-3"></i></button>
