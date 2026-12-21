@@ -407,6 +407,15 @@
           || (this.settingsForm && this.settingsForm.favicon_mode) || 'large';
         return ['large', 'small', 'none'].indexOf(m) >= 0 ? m : 'large';
       },
+      // 批量导入脚本时，若目标文件夹（含祖先）受保护，导入前给出明确提示，
+      // 避免导入后列表出现「密码保护」徽章却不知来源。
+      get scriptImportFolderPerm() {
+        if (!this.scriptImportFolderId) return '';
+        var info = this.permInfo({ id: null, folder_id: Number(this.scriptImportFolderId) });
+        if (info.visibility === 'public') return '';
+        var what = info.visibility === 'admin_only' ? '仅管理员可见' : '已开启密码保护';
+        return '注意：' + info.source + what + '，导入的脚本会继承该权限，访客需解锁后才能查看或复制。如不需要保护，请改选「未分类」或公开文件夹。';
+      },
       get counts() {
         var c = { all: 0, recent: 0, star: 0, later: 0, script: 0, unfiled: 0, archive: 0, trash: 0 };
         var self = this;
@@ -693,12 +702,42 @@
         var b = parseInt(h.slice(4, 6), 16) || 223;
         return 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')';
       },
-      permOf(b) {
-        var p = this.permissions.find(function (x) { return x.target_type === 'bookmark' && x.target_id === b.id; });
-        if (p && p.visibility !== 'public') return p.visibility;
-        var fp = this.permissions.find(function (x) { return x.target_type === 'folder' && x.target_id === b.folder_id; });
-        return fp ? fp.visibility : 'public';
+      // 计算条目的「有效权限」及来源说明，供权限徽章使用。
+      // 与服务端隔离规则对齐：条目自身权限 > 沿文件夹 parent 链向上最近的非公开权限。
+      // 未分类条目不参与继承；target_id 统一转数值比较，避免字符串/数字不一致导致误判。
+      permInfo(b) {
+        var perms = this.permissions || [];
+        var folders = this.folders || [];
+        var find = function (type, id) {
+          if (id === null || id === undefined || id === '') return null;
+          return perms.find(function (x) {
+            return x.target_type === type && Number(x.target_id) === Number(id);
+          }) || null;
+        };
+        var mk = function (visibility, source) {
+          var label = visibility === 'global_password' ? '全局访客密码'
+            : visibility === 'independent' ? '独立密码'
+            : visibility === 'admin_only' ? '仅管理员可见' : '';
+          var origin = source === '此条目' ? '此条目单独设置了' : (source ? '继承自' + source + '的' : '');
+          var effect = visibility === 'admin_only' ? '；访客不可见' : '；访客需输入密码解锁后才能查看或复制';
+          return { visibility: visibility, source: source, title: label ? origin + label + effect : '' };
+        };
+        var own = find('bookmark', b.id);
+        if (own && own.visibility !== 'public') return mk(own.visibility, '此条目');
+        var cursor = b.folder_id;
+        var guard = 0;
+        while (cursor !== null && cursor !== undefined && cursor !== '' && guard++ < 100) {
+          var fp = find('folder', cursor);
+          if (fp && fp.visibility !== 'public') {
+            var f = folders.find(function (x) { return Number(x.id) === Number(cursor); });
+            return mk(fp.visibility, '文件夹「' + (f ? f.name : cursor) + '」');
+          }
+          var cur = folders.find(function (x) { return Number(x.id) === Number(cursor); });
+          cursor = cur && cur.parent_id ? cur.parent_id : null;
+        }
+        return { visibility: 'public', source: '', title: '' };
       },
+      permOf(b) { return this.permInfo(b).visibility; },
       folderName(id) { var f = this.folders.find(function (x) { return x.id === id; }); return f ? f.name : '未分类'; },
       daysAgo(ts) {
         if (!ts) return 99999;

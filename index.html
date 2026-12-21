@@ -292,8 +292,8 @@
                             <i x-show="b.read_later" data-lucide="bookmark-check" class="h-3 w-3 shrink-0 text-[#3B49DF]" title="稍后读"></i>
                             <i x-show="b.link_status==='dead'" data-lucide="unlink-2" class="h-3 w-3 shrink-0 text-red-500" title="可能失效"></i>
                             <i x-show="b.link_status==='error'" data-lucide="alert-circle" class="h-3 w-3 shrink-0 text-amber-500" title="检测异常"></i>
-                            <span x-show="permOf(b)==='admin_only'" class="shrink-0 rounded bg-gray-100 px-1.5 py-0.5 text-[9px] font-medium text-gray-500 dark:bg-gray-700 dark:text-gray-300">仅管理员</span>
-                            <span x-show="permOf(b)==='global_password' || permOf(b)==='independent'" class="shrink-0 rounded bg-amber-50 px-1.5 py-0.5 text-[9px] font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">密码</span>
+                            <span x-show="permOf(b)==='admin_only'" :title="permInfo(b).title" class="shrink-0 cursor-help rounded bg-gray-100 px-1.5 py-0.5 text-[9px] font-medium text-gray-500 dark:bg-gray-700 dark:text-gray-300">仅管理员</span>
+                            <span x-show="permOf(b)==='global_password' || permOf(b)==='independent'" :title="permInfo(b).title" class="shrink-0 cursor-help rounded bg-amber-50 px-1.5 py-0.5 text-[9px] font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">密码保护</span>
                           </div>
                           <template x-if="b.kind==='script'">
                             <code class="mt-0.5 block truncate rounded bg-gray-50 px-1.5 py-0.5 font-mono text-[10.5px] text-gray-500 dark:bg-gray-800 dark:text-gray-400" x-text="b.code"></code>
@@ -348,6 +348,8 @@
                         </div>
                         <p x-show="b.kind!=='script'" class="mt-2.5 line-clamp-2 text-[11px] leading-relaxed text-gray-500 dark:text-gray-400" x-text="b.description||'暂无描述'"></p>
                         <div class="mt-3 flex flex-wrap items-center gap-1">
+                          <span x-show="permOf(b)==='admin_only'" :title="permInfo(b).title" class="cursor-help rounded bg-gray-100 px-1.5 py-0.5 text-[9px] font-medium text-gray-500 dark:bg-gray-700 dark:text-gray-300">仅管理员</span>
+                          <span x-show="permOf(b)==='global_password' || permOf(b)==='independent'" :title="permInfo(b).title" class="cursor-help rounded bg-amber-50 px-1.5 py-0.5 text-[9px] font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">密码保护</span>
                           <template x-for="tid in (b.tag_ids||[])" :key="tid"><span class="rounded px-1.5 py-0.5 text-[9.5px] font-medium" :style="'background:'+hexA(tagColor(tid),0.1)+';color:'+tagColor(tid)" x-text="'#'+tagName(tid)"></span></template>
                         </div>
                         <div x-show="isAdmin" class="mt-3 flex gap-1 border-t border-[#F2F2F2] pt-2 opacity-0 transition group-hover:opacity-100 dark:border-gray-800">
@@ -763,6 +765,7 @@
                     <div><label class="mb-1.5 block text-xs font-medium text-gray-600 dark:text-gray-300">导入到文件夹</label><select x-model="scriptImportFolderId" class="field"><option value="">未分类</option><template x-for="f in flatFolders" :key="f.id"><option :value="f.id" x-text="f.name"></option></template></select></div>
                     <div><label class="mb-1.5 block text-xs font-medium text-gray-600 dark:text-gray-300">默认语言标记</label><select x-model="scriptImportLang" class="field"><option value="bash">bash</option><option value="sh">sh</option><option value="zsh">zsh</option><option value="python">python</option><option value="shell">shell</option><option value="text">text</option></select></div>
                   </div>
+                  <div x-show="scriptImportFolderPerm" x-text="scriptImportFolderPerm" class="mt-3 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-3.5 py-2.5 text-[11px] leading-relaxed text-[#92400E] dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-200"></div>
                   <div class="mt-3"><label class="mb-1.5 block text-xs font-medium text-gray-600 dark:text-gray-300">附加标签（可选）</label><div class="flex flex-wrap gap-1.5"><template x-for="t in tags" :key="t.id"><button type="button" @click="toggleScriptImportTag(t.id)" :class="scriptImportTagIds.includes(t.id)?'border-[#3B49DF] bg-[#E6E8F8] text-[#3B49DF]':'border-gray-200 text-gray-500 dark:border-gray-700'" class="rounded-full border px-2.5 py-1 text-[11px] font-medium transition" x-text="'#'+t.name"></button></template></div></div>
 
                   <div class="mt-3 flex flex-wrap items-center gap-2">
