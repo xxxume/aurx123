@@ -179,22 +179,60 @@ function davHeaders(cfg, extra = {}) {
   if (cfg.username) h['Authorization'] = 'Basic ' + b64std(cfg.username + ':' + cfg.password);
   return h;
 }
-async function davGet(cfg) {
-  const res = await fetch(cfg.target, { method: 'GET', headers: davHeaders(cfg), cache: 'no-store' });
+
+// 数据源不可用时给前端一条「可操作、不含地址/凭据」的提示，而不是笼统的「服务端错误」。
+class DavError extends Error {
+  constructor(publicMessage, code) {
+    super(publicMessage);
+    this.publicMessage = publicMessage;
+    this.code = code || 'DAV_UNAVAILABLE';
+    this.isDavError = true;
+  }
+}
+function davTimeoutMs(env) {
+  const n = Number(env && env.WEBDAV_TIMEOUT_MS);
+  return Number.isFinite(n) && n > 0 ? Math.min(30000, Math.max(2000, Math.floor(n))) : 8000;
+}
+// 统一带超时的 WebDAV 请求。Workers 的出站 fetch 若源站挂起，默认会拖很久；
+// 显式 AbortController 让「连接性差」变成一次快速、可提示、可重试的失败。
+async function davFetch(cfg, target, options, env) {
+  const ms = davTimeoutMs(env);
+  const ac = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; try { ac.abort(); } catch { /* noop */ } }, ms);
+  try {
+    return await fetch(target, { ...options, headers: davHeaders(cfg, options.headers || {}), signal: ac.signal });
+  } catch (e) {
+    if (timedOut || e?.name === 'AbortError') {
+      throw new DavError('数据源连接超时（' + (ms / 1000) + 's），请检查 WebDAV 服务或网络后重试', 'DAV_TIMEOUT');
+    }
+    throw new DavError('数据源连接失败，请检查 WebDAV 服务或网络后重试', 'DAV_UNREACHABLE');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function davGet(cfg, env) {
+  const res = await davFetch(cfg, cfg.target, { method: 'GET', cache: 'no-store' }, env);
   if (res.status === 404) return null;
-  if (!res.ok) throw new Error('WebDAV 读取失败：HTTP ' + res.status);
+  if (!res.ok) throw new DavError('数据源读取失败（HTTP ' + res.status + '），请检查 WebDAV 服务状态后重试', 'DAV_HTTP_ERROR');
   const txt = await res.text();
   if (!txt.trim()) return null;
   try { return JSON.parse(txt); } catch { return null; }
 }
-async function davPut(cfg, data) {
-  const res = await fetch(cfg.target, {
-    method: 'PUT',
-    headers: davHeaders(cfg, { 'Content-Type': 'application/json; charset=utf-8' }),
-    body: JSON.stringify(data)
-  });
+async function davPut(cfg, data, env) {
+  const body = JSON.stringify(data);
+  const options = { method: 'PUT', headers: { 'Content-Type': 'application/json; charset=utf-8' }, body };
+  let res;
+  try {
+    res = await davFetch(cfg, cfg.target, options, env);
+  } catch (e) {
+    // PUT 是幂等的全量覆盖：网络层失败（超时/断连）重试一次，弱网下能救回大部分保存。
+    // HTTP 层错误（4xx/5xx）不重试，避免掩盖权限或配额问题。
+    if (e?.isDavError) res = await davFetch(cfg, cfg.target, options, env);
+    else throw e;
+  }
   if (!res.ok && res.status !== 200 && res.status !== 201 && res.status !== 204) {
-    throw new Error('WebDAV 写入失败：HTTP ' + res.status);
+    throw new DavError('数据源写入失败（HTTP ' + res.status + '），保存未生效，请检查 WebDAV 服务状态后重试', 'DAV_HTTP_ERROR');
   }
   return true;
 }
@@ -292,31 +330,66 @@ function normalizeData(data) {
 // isolate 内内存缓存：避免每次请求都往返 WebDAV（写操作 write-through 更新）。
 // Cloudflare Workers 同一 isolate 会复用模块作用域，缓存可显著提速；isolate 回收后自动失效并重新读取。
 const _cache = new Map(); // key: WEBDAV_URL|target -> { data, at }
-const CACHE_TTL = 60 * 1000; // 60 秒内读请求走缓存；写操作会主动刷新，故数据新鲜度有保障
+const CACHE_TTL = 60 * 1000;
+const REFRESH_MIN_GAP = 10 * 1000; // 后台刷新最小间隔，避免数据源故障时反复打请求
+const _refreshing = new Set();
+let _refreshFailed = false;
+let _lastRefreshAt = 0;
 function cacheKey(env) {
   const cfg = davConfig(env);
   return cfg.url + '|' + cfg.target;
 }
-async function loadData(env, fresh) {
-  const cfg = davConfig(env);
-  const key = cacheKey(env);
-  if (!fresh) {
-    const hit = _cache.get(key);
-    if (hit && (Date.now() - hit.at) < CACHE_TTL) return hit.data;
-  }
-  let data = normalizeData(await davGet(cfg));
+async function readFresh(cfg, env) {
+  let data = normalizeData(await davGet(cfg, env));
   if (!data) {
     // 首次初始化同样要经过 normalizeData，补齐 tags/folders 的 sort_order 等新字段，
     // 否则新装的库与已有库的字段结构不一致。
     data = normalizeData(await defaultData());
-    await davPut(cfg, data);
+    await davPut(cfg, data, env);
   }
-  _cache.set(key, { data, at: Date.now() });
   return data;
+}
+// stale-while-revalidate：缓存过期后不再让用户干等 WebDAV 往返，
+// 先返回旧快照渲染，再由后台刷新；写操作始终强制 fresh，不经过此路径。
+function triggerRefresh(env, key, cfg, waitUntil) {
+  if (_refreshing.has(key)) return;
+  if (Date.now() - _lastRefreshAt < REFRESH_MIN_GAP) return;
+  _lastRefreshAt = Date.now();
+  _refreshing.add(key);
+  const p = (async () => {
+    const data = normalizeData(await davGet(cfg, env));
+    if (data) {
+      _cache.set(key, { data, at: Date.now() });
+      _refreshFailed = false;
+    } else {
+      // 数据文件被删时不要自动重建，避免覆盖他人的删除操作
+      _refreshFailed = true;
+    }
+  })().catch((e) => {
+    _refreshFailed = true;
+    try { console.error('[bookmark-hub] 后台刷新失败:', e?.publicMessage || e?.message || e); } catch { /* noop */ }
+  }).finally(() => _refreshing.delete(key));
+  if (typeof waitUntil === 'function') { try { waitUntil(p); } catch { /* noop */ } }
+}
+// 返回 { data, stale }：stale 表示正在展示旧快照且数据源刷新失败，供前端提示。
+async function loadData(env, fresh, waitUntil) {
+  const cfg = davConfig(env);
+  const key = cacheKey(env);
+  const hit = _cache.get(key);
+  if (!fresh) {
+    if (hit && (Date.now() - hit.at) < CACHE_TTL) return { data: hit.data, stale: false };
+    if (hit) {
+      triggerRefresh(env, key, cfg, waitUntil);
+      return { data: hit.data, stale: _refreshFailed };
+    }
+  }
+  const data = await readFresh(cfg, env);
+  _cache.set(key, { data, at: Date.now() });
+  return { data, stale: false };
 }
 async function saveData(ctx) {
   ctx.data.updated_at = new Date().toISOString();
-  await davPut(ctx.cfg, ctx.data);
+  await davPut(ctx.cfg, ctx.data, ctx.env);
   _cache.set(cacheKey(ctx.env), { data: ctx.data, at: Date.now() });
 }
 function nextId(ctx, kind) {
@@ -326,16 +399,16 @@ function nextId(ctx, kind) {
 }
 
 // ---------- 上下文与权限 ----------
-async function buildContext(env, request, fresh) {
+async function buildContext(env, request, fresh, waitUntil) {
   const cookies = parseCookies(request);
   const secret = env.JWT_SECRET || '';
   // 未配置 JWT_SECRET 时不使用任何可猜测的默认值：直接视为鉴权不可用，
   // 任何 token 都无法签发/校验，避免出现公开的"万能密钥"被伪造管理员。
   const adminPayload = secret ? await verifyJWT(cookies.bm_admin, secret, 'admin') : null;
   const unlockPayload = secret ? await verifyJWT(cookies.bm_unlock, secret, 'unlock') : null;
-  const data = await loadData(env, fresh);
+  const { data, stale } = await loadData(env, fresh, waitUntil);
   const ctx = {
-    env, request, secret, cookies, cfg: davConfig(env), data,
+    env, request, secret, cookies, cfg: davConfig(env), data, stale,
     admin: !!adminPayload,
     unlocks: new Set(Array.isArray(unlockPayload?.u) ? unlockPayload.u : []),
     secure: String(new URL(request.url).protocol).startsWith('https')
@@ -549,7 +622,9 @@ async function handleBootstrap(ctx) {
         favicon_mode: ctx.settings.favicon_mode || 'large'
       },
       me: { admin: ctx.admin, unlocks: [...ctx.unlocks] },
-      storage: 'webdav'
+      storage: 'webdav',
+      // 数据源刷新失败、正在展示缓存快照时告知前端，避免用户以为数据是最新且可安全保存
+      stale: !!ctx.stale
     }
   });
 }
@@ -570,7 +645,8 @@ async function handleAdminAll(ctx) {
       // 脱敏：前端权限矩阵只需 visibility，绝不把 password_hash 下发到浏览器
       permissions: d.perms.map(p => ({ target_type: p.target_type, target_id: p.target_id, visibility: p.visibility })),
       settings: ctx.settings,
-      me: { admin: true }
+      me: { admin: true },
+      stale: !!ctx.stale
     }
   });
 }
@@ -812,18 +888,18 @@ async function handleDavStatus(ctx) {
   let status = 0;
   let error = '';
   try {
-    const res = await fetch(cfg.base + '/', {
+    const res = await davFetch(cfg, cfg.base + '/', {
       method: 'PROPFIND',
-      headers: davHeaders(cfg, { Depth: '0' }),
+      headers: { Depth: '0' },
       cache: 'no-store'
-    });
+    }, ctx.env);
     status = res.status;
     connected = res.ok || res.status === 207;
     if (!connected) error = 'HTTP ' + res.status;
     // 消费响应体，避免连接挂起
     try { await res.text(); } catch { /* ignore */ }
   } catch (e) {
-    error = e?.message || '网络错误';
+    error = e?.publicMessage || e?.message || '网络错误';
   }
   return json({
     ok: true, connected, status, error,
@@ -1226,30 +1302,30 @@ function backupConfig(cfg) {
   const name = 'bookmark-hub-backups.json';
   return { ...cfg, target: cfg.base + '/' + name, file: name };
 }
-async function davGetBackup(cfg) {
-  const res = await fetch(cfg.base + '/bookmark-hub-backups.json', {
-    method: 'GET', headers: davHeaders(cfg), cache: 'no-store'
-  });
+async function davGetBackup(cfg, env) {
+  const res = await davFetch(cfg, cfg.base + '/bookmark-hub-backups.json', {
+    method: 'GET', cache: 'no-store'
+  }, env);
   if (res.status === 404) return { format: 'bookmark-hub-backups', items: [] };
-  if (!res.ok) throw new Error('读取备份失败：HTTP ' + res.status);
+  if (!res.ok) throw new DavError('读取备份失败（HTTP ' + res.status + '），请检查 WebDAV 服务状态', 'DAV_HTTP_ERROR');
   const txt = await res.text();
   if (!txt.trim()) return { format: 'bookmark-hub-backups', items: [] };
   try { return JSON.parse(txt); } catch { return { format: 'bookmark-hub-backups', items: [] }; }
 }
-async function davPutBackup(cfg, data) {
-  const res = await fetch(cfg.base + '/bookmark-hub-backups.json', {
+async function davPutBackup(cfg, data, env) {
+  const res = await davFetch(cfg, cfg.base + '/bookmark-hub-backups.json', {
     method: 'PUT',
-    headers: davHeaders(cfg, { 'Content-Type': 'application/json; charset=utf-8' }),
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
     body: JSON.stringify(data)
-  });
-  if (!res.ok && res.status !== 200 && res.status !== 201 && res.status !== 204) throw new Error('写入备份失败：HTTP ' + res.status);
+  }, env);
+  if (!res.ok && res.status !== 200 && res.status !== 201 && res.status !== 204) throw new DavError('写入备份失败（HTTP ' + res.status + '），请检查 WebDAV 服务状态', 'DAV_HTTP_ERROR');
   return true;
 }
 
 async function handleBackupCreate(ctx, b) {
   const denied = requireAdmin(ctx);
   if (denied) return denied;
-  const store = await davGetBackup(ctx.cfg);
+  const store = await davGetBackup(ctx.cfg, ctx.env);
   if (!Array.isArray(store.items)) store.items = [];
   const snap = buildSnapshot(ctx);
   const item = {
@@ -1263,14 +1339,14 @@ async function handleBackupCreate(ctx, b) {
   store.items = store.items.slice(0, 10); // 最多保留 10 份
   store.format = 'bookmark-hub-backups';
   store.updated_at = new Date().toISOString();
-  await davPutBackup(ctx.cfg, store);
+  await davPutBackup(ctx.cfg, store, ctx.env);
   return json({ ok: true, id: item.id, count: store.items.length });
 }
 
 async function handleBackupList(ctx) {
   const denied = requireAdmin(ctx);
   if (denied) return denied;
-  const store = await davGetBackup(ctx.cfg);
+  const store = await davGetBackup(ctx.cfg, ctx.env);
   const items = Array.isArray(store.items) ? store.items : [];
   return json({
     ok: true,
@@ -1283,7 +1359,7 @@ async function handleBackupRestore(ctx, b) {
   if (denied) return denied;
   const id = String(b.id || '');
   if (!id) return fail('参数错误');
-  const store = await davGetBackup(ctx.cfg);
+  const store = await davGetBackup(ctx.cfg, ctx.env);
   const item = (store.items || []).find(x => x.id === id);
   if (!item || !item.snapshot) return fail('备份不存在');
   const snap = item.snapshot;
@@ -1338,7 +1414,7 @@ function serialize(fn) {
 
 export async function onRequest(context) {
   try {
-    const { request, env } = context;
+    const { request, env, waitUntil } = context;
     if (!env.WEBDAV_URL) {
       return fail('WebDAV 未配置：请在 Cloudflare 后台设置环境变量 WEBDAV_URL', 500, 'NO_WEBDAV');
     }
@@ -1353,12 +1429,17 @@ export async function onRequest(context) {
     const WRITE_ROUTES = new Set(['/admin/mutate', '/admin/settings', '/admin/permission', '/admin/access-save', '/admin/bulk', '/admin/import', '/admin/import-scripts', '/admin/dedupe', '/admin/reorder', '/admin/backup-create', '/admin/backup-restore']);
     const needFresh = method === 'POST' && WRITE_ROUTES.has(path);
     const run = async () => {
-      const ctx = await buildContext(env, request, needFresh);
+      const ctx = await buildContext(env, request, needFresh, waitUntil);
       return route[2](ctx, payload);
     };
     // 只有写操作需要串行化读-改-写；只读请求并发执行，避免被排队的写请求（如访问计数）阻塞。
     return needFresh ? await serialize(run) : await run();
   } catch (e) {
+    // 数据源连接类错误给出可操作提示（不含 WebDAV 地址/凭据），其余内部异常统一兜底。
+    if (e?.isDavError) {
+      try { console.error('[bookmark-hub] WebDAV 不可用:', e.publicMessage); } catch { /* noop */ }
+      return fail(e.publicMessage, 503, e.code);
+    }
     // 不把内部异常（可能含 WebDAV 地址/凭据路径）回显给客户端；仅记录到服务端日志。
     try { console.error('[bookmark-hub] 内部错误:', e?.stack || e?.message || e); } catch { /* noop */ }
     return fail('服务端错误，请稍后重试', 500, 'INTERNAL');

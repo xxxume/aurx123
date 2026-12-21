@@ -121,6 +121,9 @@
       _accessBaseline: '',
       permissionRows: [],
       sortBusy: false,
+      // 首屏本地快照相关（内部状态，不参与 UI 渲染）
+      _sig: '',
+      _staleWarned: false,
 
       dav: { connected: false, status: 0, error: '', latency: 0, target: '', bookmarks: 0, updated_at: '' },
       davBusy: false,
@@ -229,7 +232,10 @@
         } catch (e) { /* noop */ }
 
         try { await this.load(); }
-        catch (e) { this.toastMsg('数据加载失败：' + (e.message || '未知错误')); }
+        catch (e) {
+          // 有本地快照时是「同步失败、正在离线展示」，而不是彻底加载失败
+          this.toastMsg((this._readSnapshot(this._sig) ? '数据同步失败，正在显示本地缓存：' : '数据加载失败：') + (e.message || '未知错误'));
+        }
         this.booting = false;
         this.$nextTick(function () {
           self.refreshIcons();
@@ -320,20 +326,59 @@
         return data;
       },
 
-      async load() {
+      // ---------- 首屏本地快照 ----------
+      // 只缓存「服务端按当前身份下发的可见数据」，用于下一首屏立即渲染（秒开）。
+      // 指纹必须匹配 /auth/me 确认的身份、访问模式与解锁票据集合，
+      // 否则绝不渲染本地数据，避免管理员退出后在访客视角看到管理员专属内容。
+      _snapshotKey: 'bm_snapshot_v1',
+      _snapshotSig(me) {
+        var unlocks = (me && Array.isArray(me.unlocks)) ? me.unlocks.slice().sort().join(',') : '';
+        return (me && me.admin ? 'admin' : 'guest') + '|' + ((me && me.mode) || 'hybrid') + '|' + unlocks;
+      },
+      _readSnapshot(sig) {
         try {
-          var me = await this.api('/auth/me');
-          this.isAdmin = !!me.me.admin;
-          this.siteName = (me.me.site && me.me.site.name) || this.siteName;
-          this.ownerName = (me.me.site && me.me.site.owner) || this.ownerName;
-          this.avatar = (me.me.site && me.me.site.avatar) || '';
+          var raw = localStorage.getItem(this._snapshotKey);
+          if (!raw) return null;
+          var o = JSON.parse(raw);
+          return (o && o.sig === sig && o.data && Array.isArray(o.data.bookmarks)) ? o.data : null;
+        } catch (e) { return null; }
+      },
+      _writeSnapshot(sig, d) {
+        try {
+          var raw = JSON.stringify({ sig: sig, data: d });
+          // localStorage 一般有 5MB 上限，超限时放弃缓存而不是抛错或截断
+          if (raw.length > 1500000) { localStorage.removeItem(this._snapshotKey); return; }
+          localStorage.setItem(this._snapshotKey, raw);
+        } catch (e) { /* 隐私模式 / 配额不足时静默跳过 */ }
+      },
+      _clearSnapshot() {
+        try { localStorage.removeItem(this._snapshotKey); } catch (e) { /* noop */ }
+      },
+
+      async load() {
+        var me = null;
+        try {
+          var r = await this.api('/auth/me');
+          me = r.me || {};
+          this.isAdmin = !!me.admin;
+          this.siteName = (me.site && me.site.name) || this.siteName;
+          this.ownerName = (me.site && me.site.owner) || this.ownerName;
+          this.avatar = (me.site && me.site.avatar) || '';
           // 会话级解锁：Cookie 是会话级的，但同一浏览器新开标签会继承它。
           // 用 sessionStorage（每个标签独立）判定——新标签无标记则主动撤销解锁态，强制重新验证。
-          var unlocks = (me.me && me.me.unlocks) || [];
+          var unlocks = (me && me.unlocks) || [];
           if (unlocks.length && !this._hasUnlockSession()) {
             try { await this.api('/auth/revoke-unlock', { method: 'POST' }); } catch (e) { /* noop */ }
+            me.unlocks = [];
           }
         } catch (e) { /* 未登录时保持默认 */ }
+        this._sig = this._snapshotSig(me);
+        // 身份已由服务端确认后，先用本地快照撤掉启动遮罩，再异步用最新数据覆盖
+        var snap = this._readSnapshot(this._sig);
+        if (snap) {
+          this.applyData(snap);
+          this.booting = false;
+        }
         await this.loadData();
       },
 
@@ -352,6 +397,15 @@
       async loadData() {
         var r = await this.api(this.isAdmin ? '/admin/all' : '/bootstrap');
         this.applyData(r.data);
+        this._writeSnapshot(this._sig, r.data);
+        // 服务端后台刷新 WebDAV 失败时会带 stale 标记：明确告知用户看到的是缓存，
+        // 避免误以为数据最新或保存已生效；只提示一次，恢复后自动重置。
+        if (r.data.stale) {
+          if (!this._staleWarned) {
+            this._staleWarned = true;
+            this.toastMsg('数据源刷新失败，当前显示缓存数据，保存可能受影响');
+          }
+        } else this._staleWarned = false;
       },
 
       applyData(d) {
@@ -838,6 +892,7 @@
       async logout() {
         try { await this.api('/auth/logout', { method: 'POST' }); } catch (e) { /* noop */ }
         this._clearUnlockSession();
+        this._clearSnapshot();
         this.isAdmin = false; this.settingsOpen = false; this.selected = [];
         await this.load();
         this.toastMsg('已退出登录');
