@@ -705,8 +705,14 @@ async function handleMutate(ctx, b) {
       }
     }
   }
+  // 回传变更后的条目视图，前端可增量更新，避免保存后再全量拉取 / 重建整个列表。
+  let item = null;
+  if (kind === 'bookmark') {
+    const bk = d.bookmarks.find(x => x.id === targetId);
+    if (bk) item = { ...bk, domain: domainOf(bk.url), tag_ids: bk.tag_ids || [] };
+  }
   await saveData(ctx);
-  return json({ ok: true, id: targetId });
+  return json({ ok: true, id: targetId, item });
 }
 
 // 应用站点设置到内存（不落盘），供单条保存与整页统一保存复用
@@ -1200,16 +1206,29 @@ async function handleCheckLinks(ctx, b) {
 
 // 记录访问：公开接口（访客点击也要计数），仅累加计数，不写任何可读内容。
 // 支持 {id, n} 单条累加；一次请求一条，前端已做节流合并。
+// 访问计数：一次请求合并多条，避免前端按 id 并发 N 个写请求
+// （每个写请求原本都要 fresh GET + PUT 两次 WebDAV 往返，且被全局串行队列排队）。
 async function handleTrackVisit(ctx, b) {
-  const id = Number(b.id || 0);
-  if (!id) return fail('参数错误');
-  const bk = ctx.data.bookmarks.find(x => x.id === id && !x.trashed && !x.archived);
-  if (!bk) return json({ ok: true });
-  const n = Math.min(100, Math.max(1, Math.floor(Number(b.n) || 1)));
-  bk.visit_count = (Number(bk.visit_count) || 0) + n;
-  bk.last_visited = new Date().toISOString();
-  await saveData(ctx);
-  return json({ ok: true });
+  const raw = Array.isArray(b.items) ? b.items : [{ id: b.id, n: b.n }];
+  const updates = new Map();
+  for (const it of raw.slice(0, 200)) {
+    const id = Number(it?.id || 0);
+    if (!id) continue;
+    const n = Math.min(100, Math.max(1, Math.floor(Number(it.n) || 1)));
+    updates.set(id, Math.min(100, (updates.get(id) || 0) + n));
+  }
+  if (!updates.size) return json({ ok: true, updated: 0 });
+  let updated = 0;
+  const now = new Date().toISOString();
+  for (const [id, n] of updates) {
+    const bk = ctx.data.bookmarks.find(x => x.id === id && !x.trashed && !x.archived);
+    if (!bk) continue;
+    bk.visit_count = (Number(bk.visit_count) || 0) + n;
+    bk.last_visited = now;
+    updated++;
+  }
+  if (updated) await saveData(ctx);
+  return json({ ok: true, updated });
 }
 
 function urlKey(raw) {
@@ -1402,10 +1421,12 @@ export async function onRequest(context) {
     // 会写库的路由必须基于 WebDAV 最新数据操作，避免多 isolate 下用陈旧缓存覆盖他人写入。
     const WRITE_ROUTES = new Set(['/admin/mutate', '/admin/settings', '/admin/permission', '/admin/access-save', '/admin/bulk', '/admin/import', '/admin/import-scripts', '/admin/check-links', '/admin/track-visit', '/admin/dedupe', '/admin/reorder', '/admin/backup-create', '/admin/backup-restore']);
     const needFresh = method === 'POST' && WRITE_ROUTES.has(path);
-    return await serialize(async () => {
+    const run = async () => {
       const ctx = await buildContext(env, request, needFresh);
       return route[2](ctx, payload);
-    });
+    };
+    // 只有写操作需要串行化读-改-写；只读请求并发执行，避免被排队的写请求（如访问计数）阻塞。
+    return needFresh ? await serialize(run) : await run();
   } catch (e) {
     // 不把内部异常（可能含 WebDAV 地址/凭据路径）回显给客户端；仅记录到服务端日志。
     try { console.error('[bookmark-hub] 内部错误:', e?.stack || e?.message || e); } catch { /* noop */ }

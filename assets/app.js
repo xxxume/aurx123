@@ -174,13 +174,24 @@
           self._clearUnlockPrompt();
         });
 
-        var observer = new MutationObserver(function () {
-          if (document.querySelector('i[data-lucide]')) {
-            clearTimeout(self._iconTimer);
-            self._iconTimer = setTimeout(function () {
-              try { if (window.lucide) window.lucide.createIcons(); } catch (e) { /* noop */ }
-            }, 20);
+        // 只在「新增了未替换的 <i data-lucide> 节点」时刷新图标。
+        // 旧实现每次 DOM 变化（含 x-text 改文本、x-show 改 style）都全文档 querySelector
+        // 再调用 createIcons() 全量扫描，Alpine 频繁更新时会造成持续掉帧。
+        // 注意 lucide 会把 <i> 换成带 data-lucide 的 <svg>，故这里只认 <i>，避免自触发循环。
+        var observer = new MutationObserver(function (records) {
+          var need = false;
+          for (var i = 0; i < records.length && !need; i++) {
+            var nodes = records[i].addedNodes;
+            for (var j = 0; j < nodes.length; j++) {
+              var n = nodes[j];
+              if (n.nodeType !== 1) continue;
+              if (n.tagName === 'I' && n.hasAttribute('data-lucide')) { need = true; break; }
+              if (n.querySelector && n.querySelector('i[data-lucide]')) { need = true; break; }
+            }
           }
+          if (!need) return;
+          clearTimeout(self._iconTimer);
+          self._iconTimer = setTimeout(function () { self.refreshIcons(); }, 30);
         });
         observer.observe(document.body, { childList: true, subtree: true });
 
@@ -347,6 +358,7 @@
       },
 
       applyData(d) {
+        this._invalidatePermCache();
         this.folders = d.folders || [];
         this.tags = d.tags || [];
         this.bookmarks = d.bookmarks || [];
@@ -705,7 +717,25 @@
       // 计算条目的「有效权限」及来源说明，供权限徽章使用。
       // 与服务端隔离规则对齐：条目自身权限 > 沿文件夹 parent 链向上最近的非公开权限。
       // 未分类条目不参与继承；target_id 统一转数值比较，避免字符串/数字不一致导致误判。
+      // Alpine 每次刷新表达式都会调用多次 permInfo，故结果按 (id, folder_id) 懒缓存；
+      // 权限/文件夹/书签结构变化时由 _invalidatePermCache() 主动清空。
+      _permCache: null,
+      _invalidatePermCache() { this._permCache = null; },
       permInfo(b) {
+        // 权限/文件夹数组被整体替换时自动失效，作为显式失效之外的兜底。
+        if (!this._permCache || this._permCachePerms !== this.permissions || this._permCacheFolders !== this.folders) {
+          this._permCache = {};
+          this._permCachePerms = this.permissions;
+          this._permCacheFolders = this.folders;
+        }
+        var key = String(b.id) + '|' + String(b.folder_id || '');
+        var hit = this._permCache[key];
+        if (hit) return hit;
+        var out = this._computePermInfo(b);
+        this._permCache[key] = out;
+        return out;
+      },
+      _computePermInfo(b) {
         var perms = this.permissions || [];
         var folders = this.folders || [];
         var find = function (type, id) {
@@ -849,9 +879,18 @@
         }
         var payload = { op: this.editingId ? 'update' : 'create', kind: 'bookmark', data: data };
         try {
-          await this.api('/admin/mutate', { method: 'POST', body: payload });
+          var r = await this.api('/admin/mutate', { method: 'POST', body: payload });
           this.bookmarkDialog = false;
-          await this.loadData();
+          // 用后端回传的条目做增量更新，省掉一次全量 /admin/all 和整列表 DOM 重建。
+          if (r && r.item && this.isAdmin) {
+            var idx = this.bookmarks.findIndex(function (x) { return x.id === r.item.id; });
+            if (idx >= 0) this.bookmarks.splice(idx, 1, r.item);
+            else this.bookmarks.push(r.item);
+            this.allBookmarks = this.bookmarks.slice();
+            this._invalidatePermCache();
+          } else {
+            await this.loadData();
+          }
           this.toastMsg(this.editingId ? (isScript ? '脚本已更新' : '书签已更新') : (isScript ? '脚本已添加' : '书签已添加'));
         } catch (e) { this.formError = e.message; }
       },
@@ -946,17 +985,18 @@
           if (!q.length) return;
           this._visitQueue = [];
           this._flushing = true;
-          // 逐条上报（后端为单条计数），并发合并以避免过多往返
-          var ids = [...new Set(q)];
+          // 合并为一次批量上报：后端一次 fresh GET + 一次 PUT 即可，
+          // 以前按 id 并发 N 个写请求会在全局串行队列里排队，拖慢所有后台操作。
           var counts = {};
           q.forEach(function (id) { counts[id] = (counts[id] || 0) + 1; });
+          var items = Object.keys(counts).slice(0, 200).map(function (id) {
+            return { id: Number(id), n: counts[id] };
+          });
           try {
-            await Promise.all(ids.map(function (id) {
-              return fetch('/api/admin/track-visit', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                credentials: 'same-origin', body: JSON.stringify({ id: id, n: counts[id] || 1 })
-              }).catch(function () {});
-            }));
+            await fetch('/api/admin/track-visit', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              credentials: 'same-origin', body: JSON.stringify({ items: items })
+            });
           } catch (e) { /* noop */ }
           this._flushing = false;
         }
@@ -1401,6 +1441,7 @@
             var perm = self.permissions.find(function (p) { return p.target_type + ':' + p.target_id === key; });
             if (perm) perm.visibility = r.visibility;
             else self.permissions.push({ target_type: r.type, target_id: r.id, visibility: r.visibility });
+            self._invalidatePermCache();
             r.password = '';
             r.dirty = false;
           });

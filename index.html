@@ -6,9 +6,10 @@
   <title x-text="siteName ? siteName + ' · 书签库' : '书签库'">书签库</title>
   <meta name="description" content="现代化全栈书签管理器" />
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <!-- 字体走系统字体栈（本机有 Inter 则优先），不加载渲染阻塞的外部字体样式表 -->
+  <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin />
+  <link rel="preconnect" href="https://unpkg.com" crossorigin />
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
     tailwind.config = {
@@ -277,7 +278,7 @@
                         <input x-show="isAdmin" type="checkbox" :checked="selected.includes(b.id)" @change="toggleSelect(b.id,$event)" class="h-3.5 w-3.5 shrink-0 cursor-pointer rounded border-gray-300 accent-[#3B49DF]" />
                         <i x-show="isAdmin && sortBy==='custom'" data-lucide="grip-vertical" class="h-3.5 w-3.5 shrink-0 cursor-grab text-gray-300"></i>
                         <div x-show="b.kind==='script'" class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#E6E8F8] text-[#3B49DF] dark:bg-[#3B49DF]/25"><i data-lucide="terminal" class="h-4 w-4"></i></div>
-                        <img x-show="b.kind!=='script' && faviconMode!=='none'" :src="favicon(b)" @error="onFaviconError($event,b)" :class="faviconMode==='large' ? 'h-11 w-11 rounded-lg' : 'h-7 w-7 rounded-md'" class="shrink-0 bg-gray-50 object-contain dark:bg-gray-800" alt="" />
+                        <img x-show="b.kind!=='script' && faviconMode!=='none'" :src="favicon(b)" @error="onFaviconError($event,b)" loading="lazy" decoding="async" :class="faviconMode==='large' ? 'h-11 w-11 rounded-lg' : 'h-7 w-7 rounded-md'" class="shrink-0 bg-gray-50 object-contain dark:bg-gray-800" alt="" />
                         <div class="min-w-0 flex-1">
                           <div class="flex items-center gap-1.5">
                             <template x-if="b.kind==='script'">
@@ -330,7 +331,7 @@
                         <input x-show="isAdmin" type="checkbox" :checked="selected.includes(b.id)" @change="toggleSelect(b.id,$event)" class="absolute right-3 top-3 z-10 h-3.5 w-3.5 cursor-pointer rounded border-gray-300 accent-[#3B49DF]" />
                         <div class="flex items-start gap-2.5">
                           <div x-show="b.kind==='script'" class="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#E6E8F8] text-[#3B49DF] dark:bg-[#3B49DF]/25"><i data-lucide="terminal" class="h-5 w-5"></i></div>
-                          <img x-show="b.kind!=='script' && faviconMode!=='none'" :src="favicon(b)" @error="onFaviconError($event,b)" :class="faviconMode==='large' ? 'h-14 w-14 rounded-xl' : 'h-8 w-8 rounded-lg'" class="shrink-0 bg-gray-50 object-contain dark:bg-gray-800" alt="" />
+                          <img x-show="b.kind!=='script' && faviconMode!=='none'" :src="favicon(b)" @error="onFaviconError($event,b)" loading="lazy" decoding="async" :class="faviconMode==='large' ? 'h-14 w-14 rounded-xl' : 'h-8 w-8 rounded-lg'" class="shrink-0 bg-gray-50 object-contain dark:bg-gray-800" alt="" />
                           <div class="min-w-0 flex-1">
                             <template x-if="b.kind==='script'"><span class="line-clamp-1 text-[12.5px] font-semibold text-gray-800 dark:text-gray-100" x-text="b.title"></span></template>
                             <template x-if="b.kind!=='script'"><a :href="safeUrl(b.url)" target="_blank" rel="noopener noreferrer" @click="trackVisit(b)" class="line-clamp-1 text-[12.5px] font-semibold text-gray-800 hover:text-[#3B49DF] dark:text-gray-100 dark:hover:text-[#9AA6FF]" x-text="b.title"></a></template>
