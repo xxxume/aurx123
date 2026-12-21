@@ -156,6 +156,12 @@
         this.darkMode = savedTheme === null ? !!prefersDark : savedTheme === '1';
         this.applyTheme();
 
+        // 导航状态一旦变化就关闭解锁屏。避免「点了加密文件夹 → 不输密码 → 改点普通文件夹」时
+        // 解锁屏仍然盖住内容区。用 watch 兜底，覆盖命令面板等所有间接导航入口。
+        this.$watch('view + "|" + folderId + "|" + tagId + "|" + query', function () {
+          self._clearUnlockPrompt();
+        });
+
         var observer = new MutationObserver(function () {
           if (document.querySelector('i[data-lucide]')) {
             clearTimeout(self._iconTimer);
@@ -179,7 +185,7 @@
           if (e.key === 'Escape') {
             if (self.confirmState) { self.resolveConfirm(false); return; }
             self.showLogin = false; self.bookmarkDialog = false;
-            self.simpleDialog = null; self.lockedTarget = null; self.cmdOpen = false;
+            self.simpleDialog = null; self._clearUnlockPrompt(); self.cmdOpen = false;
           }
         });
 
@@ -535,11 +541,20 @@
       },
 
       // ---------- 视图操作 ----------
+      // 统一关闭解锁屏并清空密码/错误，供所有导航入口与 watch 调用
+      _clearUnlockPrompt() {
+        if (!this.lockedTarget) return;
+        this.lockedTarget = null;
+        this.unlockPassword = '';
+        this.unlockError = '';
+      },
       selectView(key) {
+        this._clearUnlockPrompt();
         this.view = key; this.folderId = null; this.tagId = null; this.query = '';
         this.selected = [];
       },
       selectFolder(id) {
+        this._clearUnlockPrompt();
         if (this.locked['folder:' + id]) {
           var fp = this.permissions.find(function (x) { return x.target_type === 'folder' && x.target_id === id; });
           if (fp && fp.visibility === 'admin_only') { this.loginError = ''; this.showLogin = true; return; }
@@ -551,6 +566,7 @@
         this.view = 'folder'; this.folderId = id; this.tagId = null; this.query = ''; this.selected = [];
       },
       selectTag(id) {
+        this._clearUnlockPrompt();
         if (this.locked['tag:' + id]) {
           var tp = this.permissions.find(function (x) { return x.target_type === 'tag' && x.target_id === id; });
           if (tp && tp.visibility === 'admin_only') { this.loginError = ''; this.showLogin = true; return; }
@@ -561,7 +577,7 @@
         }
         this.view = 'tag'; this.tagId = id; this.folderId = null; this.query = ''; this.selected = [];
       },
-      onSearch() { this.selected = []; },
+      onSearch() { this._clearUnlockPrompt(); this.selected = []; },
       folderIdsIn(id) {
         var out = [id];
         var changed = true;
@@ -685,15 +701,35 @@
         this.toastMsg('已退出登录');
       },
       async doUnlock() {
+        var target = this.lockedTarget;
+        if (!target) return;
         this.unlockBusy = true; this.unlockError = '';
         try {
           await this.api('/auth/unlock', {
             method: 'POST',
-            body: { type: this.lockedTarget.type, id: this.lockedTarget.id, password: this.unlockPassword }
+            body: { type: target.type, id: target.id, password: this.unlockPassword }
           });
           this._setUnlockSession();
-          this.lockedTarget = null; this.unlockPassword = '';
-          await this.loadData();
+          // 仅在仍是同一次解锁时收尾，避免打断用户中途新开的解锁屏
+          if (this.lockedTarget === target) {
+            this._clearUnlockPrompt();
+            var navBefore = this.view + '|' + this.folderId + '|' + this.tagId + '|' + this.query;
+            await this.loadData();
+            // 兜底：若服务端/isolate 缓存尚未刷新，强制清掉该目标的前端锁标记，
+            // 避免刚解锁成功又立刻弹回密码框。
+            var targetKey = target.type + ':' + target.id;
+            if (this.locked && this.locked[targetKey]) {
+              var freshLocked = {};
+              for (var k in this.locked) if (k !== targetKey) freshLocked[k] = this.locked[k];
+              this.locked = freshLocked;
+            }
+            // 解锁成功后直接进入目标文件夹/标签，省去再点一次；
+            // 若 loadData 期间用户已切走则不覆盖其导航。
+            if (!this.lockedTarget && navBefore === this.view + '|' + this.folderId + '|' + this.tagId + '|' + this.query) {
+              if (target.type === 'folder') this.selectFolder(target.id);
+              else if (target.type === 'tag') this.selectTag(target.id);
+            }
+          }
           this.toastMsg('解锁成功');
         } catch (e) { this.unlockError = e.message; }
         finally { this.unlockBusy = false; }
