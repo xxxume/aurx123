@@ -267,6 +267,10 @@ function normalizeData(data) {
     b.pinned = b.pinned ? 1 : 0;
     b.archived = b.archived ? 1 : 0;
     b.trashed = b.trashed ? 1 : 0;
+    // 脚本收藏字段：kind=link|script；script 用 code 存脚本文本，不执行只复制（向后兼容旧数据）
+    b.kind = b.kind === 'script' ? 'script' : 'link';
+    b.code = typeof b.code === 'string' ? b.code : '';
+    b.lang = typeof b.lang === 'string' && b.lang ? b.lang.slice(0, 30) : 'bash';
     // 稍后读 / 访问统计 / 排序 / 链接体检字段（向后兼容旧数据，缺失即补默认值）
     b.read_later = b.read_later ? 1 : 0;
     b.visit_count = Number.isFinite(Number(b.visit_count)) && Number(b.visit_count) > 0 ? Math.floor(Number(b.visit_count)) : 0;
@@ -597,8 +601,11 @@ async function handleMutate(ctx, b) {
         }
       }
       d.folders = d.folders.filter(f => !removeIds.has(Number(f.id)));
+      // 删除文件夹时，把其中的书签转移到 move_to 指定文件夹；未指定或目标在被删集合内则落到未分类。
+      const moveTo = data.move_to ? Number(data.move_to) : null;
+      const safeMoveTo = moveTo && !removeIds.has(moveTo) && d.folders.some(f => f.id === moveTo) ? moveTo : null;
       for (const bk of d.bookmarks) {
-        if (bk.folder_id && removeIds.has(Number(bk.folder_id))) bk.folder_id = null;
+        if (bk.folder_id && removeIds.has(Number(bk.folder_id))) bk.folder_id = safeMoveTo;
       }
       d.permissions = d.permissions.filter(p => !(p.target_type === 'folder' && removeIds.has(Number(p.target_id))));
     }
@@ -612,12 +619,16 @@ async function handleMutate(ctx, b) {
     const has = k => Object.prototype.hasOwnProperty.call(data, k);
     const fields = {};
     if (has('title')) fields.title = String(data.title || '').slice(0, 300);
+    // 脚本收藏：kind=script 时 url 可留空，用 code 存脚本文本；link 类型才强制规范化 URL。
+    if (has('kind')) fields.kind = data.kind === 'script' ? 'script' : 'link';
     if (has('url')) {
       // 统一规范化：无协议自动补 https://，危险协议拒绝；与前端 safeUrl 保持一致。
       const normalizedUrl = normalizeUrl(data.url).slice(0, 2000);
       if (!normalizedUrl) return fail('链接无效或协议不被允许');
       fields.url = normalizedUrl;
     }
+    if (has('code')) fields.code = String(data.code || '').slice(0, 20000);
+    if (has('lang')) fields.lang = String(data.lang || 'bash').slice(0, 30) || 'bash';
     if (has('description')) fields.description = String(data.description || '').slice(0, 1000);
     if (has('favicon')) fields.favicon = String(data.favicon || '').slice(0, 500);
     if (has('folder_id')) fields.folder_id = data.folder_id ? Number(data.folder_id) : null;
@@ -637,11 +648,16 @@ async function handleMutate(ctx, b) {
       if (wanted) bk.tag_ids = wanted;
       bk.updated_at = new Date().toISOString();
     } else {
-      if (!fields.title || !fields.url) return fail('标题与链接不能为空');
+      // 脚本必须有 code；普通书签必须有合法 url。
+      const isScript = fields.kind === 'script';
+      if (!fields.title) return fail('标题不能为空');
+      if (isScript && !fields.code) return fail('脚本内容不能为空');
+      if (!isScript && !fields.url) return fail('链接不能为空');
       targetId = nextId(ctx, 'bookmark');
       const now = new Date().toISOString();
       d.bookmarks.push({
-        id: targetId, title: fields.title, url: fields.url,
+        id: targetId, title: fields.title, url: fields.url || '',
+        kind: fields.kind || 'link', code: fields.code || '', lang: fields.lang || 'bash',
         description: '', favicon: '', folder_id: null,
         starred: 0, pinned: 0, archived: 0, trashed: 0, read_later: 0,
         visit_count: 0, last_visited: '', sort_order: 0, link_status: '', link_checked_at: '',
@@ -1030,8 +1046,8 @@ async function handleCheckLinks(ctx, b) {
   if (denied) return denied;
   const ids = Array.isArray(b.ids) ? b.ids.map(Number).filter(Boolean) : [];
   const targets = ids.length
-    ? ctx.data.bookmarks.filter(x => ids.includes(x.id))
-    : ctx.data.bookmarks.filter(x => !x.archived && !x.trashed);
+    ? ctx.data.bookmarks.filter(x => ids.includes(x.id) && x.kind !== 'script')
+    : ctx.data.bookmarks.filter(x => !x.archived && !x.trashed && x.kind !== 'script');
   const results = [];
   for (const bk of targets.slice(0, 200)) {
     const url = isPublicHttpUrl(bk.url);

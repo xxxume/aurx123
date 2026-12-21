@@ -138,3 +138,23 @@ button, a, input, select, textarea { transition-timing-function: cubic-bezier(.2
 
 /* 拖拽中的书签轻微透明 */
 [draggable="true"]:active { opacity: .6; }
+
+/* 脚本代码预览：限制高度、保留换行、等宽字体 */
+.code-preview {
+  max-height: 5.2em;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+  tab-size: 2;
+}
+.dark .code-preview { background-color: #171A21 !important; color: #C7CBD6 !important; }
+
+/* 批量悬浮栏深色适配 */
+.dark .fixed.bottom-6 > div,
+.dark .fixed.bottom-6.bg-white,
+.dark .fixed.bottom-6 {
+  background-color: #1B1E26 !important;
+  border-color: #2A2E3A !important;
+}
+.dark .fixed.bottom-6 button { color: #C7CBD6 !important; }
+.dark .fixed.bottom-6 button:hover { background-color: #262A35 !important; }

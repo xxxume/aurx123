@@ -47,6 +47,7 @@
         { key: 'recent', label: '最近添加', icon: 'clock-3' },
         { key: 'star', label: '星标收藏', icon: 'star' },
         { key: 'later', label: '稍后读', icon: 'bookmark-check' },
+        { key: 'script', label: '脚本收藏', icon: 'terminal' },
         { key: 'unfiled', label: '未分类', icon: 'inbox' }
       ],
 
@@ -64,15 +65,25 @@
       selected: [],
       bookmarkDialog: false,
       editingId: null,
-      form: { title: '', url: '', description: '', favicon: '', folder_id: '', tag_ids: [], starred: false, pinned: false, read_later: false },
+      form: { title: '', url: '', description: '', favicon: '', folder_id: '', tag_ids: [], starred: false, pinned: false, read_later: false, kind: 'link', code: '', lang: 'bash' },
       formError: '',
       metaBusy: false,
       metaMsg: '',
+      copyBusy: false,
 
       simpleDialog: null,
       simpleName: '',
       simpleParent: '',
       simpleColor: '#3B49DF',
+      simpleEditingId: null,
+
+      // 文件夹管理（编辑 / 删除）
+      folderManage: null,          // 当前正在管理的文件夹对象
+      folderManageMode: '',        // 'edit' | 'delete'
+      folderManageName: '',
+      folderManageParent: '',
+      folderManageMoveTo: '',      // 删除时书签转移到哪个文件夹
+      folderBusy: false,
 
       // ---------- 批量操作弹窗 ----------
       bulkDialog: null,
@@ -331,7 +342,7 @@
         return ['large', 'small', 'none'].indexOf(m) >= 0 ? m : 'large';
       },
       get counts() {
-        var c = { all: 0, recent: 0, star: 0, later: 0, unfiled: 0, archive: 0, trash: 0 };
+        var c = { all: 0, recent: 0, star: 0, later: 0, script: 0, unfiled: 0, archive: 0, trash: 0 };
         var self = this;
         this.bookmarks.forEach(function (b) {
           if (b.trashed) { c.trash++; return; }
@@ -340,6 +351,7 @@
           if (self.daysAgo(b.created_at) <= 7) c.recent++;
           if (b.starred) c.star++;
           if (b.read_later) c.later++;
+          if (b.kind === 'script') c.script++;
           if (!b.folder_id) c.unfiled++;
         });
         return c;
@@ -381,6 +393,7 @@
             return t ? '#' + t.name : '标签';
           case 'star': return '星标收藏';
           case 'later': return '稍后读';
+          case 'script': return '脚本收藏';
           case 'recent': return '最近添加';
           case 'unfiled': return '未分类';
           case 'archive': return '归档';
@@ -397,6 +410,7 @@
             case 'recent': return active && self.daysAgo(b.created_at) <= 7;
             case 'star': return active && !!b.starred;
             case 'later': return active && !!b.read_later;
+            case 'script': return active && b.kind === 'script';
             case 'unfiled': return active && !b.folder_id;
             case 'folder': return active && self.folderIdsIn(self.folderId).indexOf(b.folder_id) >= 0;
             case 'tag': return active && (b.tag_ids || []).indexOf(self.tagId) >= 0;
@@ -433,12 +447,16 @@
               if (t.field === 'is') {
                 if (t.value === 'star') return !!b.starred;
                 if (t.value === 'later') return !!b.read_later;
+                if (t.value === 'script') return b.kind === 'script';
+                if (t.value === 'link') return b.kind !== 'script';
                 if (t.value === 'dead') return b.link_status === 'dead' || b.link_status === 'error';
                 if (t.value === 'unfiled') return !b.folder_id;
                 return true;
               }
               if (t.field === 'folder') return String(self.folderName(b.folder_id)).toLowerCase().indexOf(t.value) >= 0;
-              return [b.title, b.url, b.description, b.domain].some(function (v) { return String(v || '').toLowerCase().indexOf(t.value) >= 0; });
+              if (t.field === 'lang') return String(b.lang || '').toLowerCase().indexOf(t.value) >= 0;
+              // 普通关键词也搜索脚本文本与语言标签，实现"存着方便查找"
+              return [b.title, b.url, b.description, b.domain, b.code, b.lang].some(function (v) { return String(v || '').toLowerCase().indexOf(t.value) >= 0; });
             });
           });
         }
@@ -508,13 +526,35 @@
         }
         return out;
       },
-      toggleSelect(id) {
+      toggleSelect(id, e) {
+        var self = this;
+        // Shift 连选：以上次点击项为锚点，按当前可见顺序批量选中区间
+        if (e && e.shiftKey && this._lastSelectId != null) {
+          var ids = this.visibleList.map(function (b) { return b.id; });
+          var a = ids.indexOf(this._lastSelectId), z = ids.indexOf(id);
+          if (a >= 0 && z >= 0) {
+            var lo = Math.min(a, z), hi = Math.max(a, z);
+            var add = ids.slice(lo, hi + 1);
+            var set = new Set(this.selected.concat(add));
+            this.selected = Array.from(set);
+            return;
+          }
+        }
         var i = this.selected.indexOf(id);
         if (i >= 0) this.selected.splice(i, 1); else this.selected.push(id);
+        this._lastSelectId = id;
       },
       toggleSelectAll(e) {
         var checked = e.target.checked;
-        this.selected = checked ? this.allBookmarks.map(function (b) { return b.id; }) : [];
+        this.selected = checked ? this.visibleList.map(function (b) { return b.id; }) : [];
+        this._lastSelectId = null;
+      },
+      // 悬浮栏「全选当前」：把当前视图可见项全部纳入选择
+      selectAllVisible() {
+        var ids = this.visibleList.map(function (b) { return b.id; });
+        var set = new Set(this.selected.concat(ids));
+        this.selected = Array.from(set);
+        this.toastMsg('已选中当前视图 ' + ids.length + ' 项');
       },
 
       // ---------- 展示辅助 ----------
@@ -611,13 +651,15 @@
       },
 
       // ---------- 书签 CRUD ----------
-      openBookmarkDialog(b) {
+      openBookmarkDialog(b, type) {
         this.editingId = b ? b.id : null;
+        var isScript = b ? b.kind === 'script' : type === 'script';
         this.form = {
           title: b ? b.title : '', url: b ? b.url : '', description: b ? b.description : '',
           favicon: b ? b.favicon : '', folder_id: b && b.folder_id ? b.folder_id : '',
           tag_ids: b ? (b.tag_ids || []).slice() : [], starred: b ? !!b.starred : false,
-          pinned: b ? !!b.pinned : false, read_later: b ? !!b.read_later : false
+          pinned: b ? !!b.pinned : false, read_later: b ? !!b.read_later : false,
+          kind: isScript ? 'script' : 'link', code: b ? (b.code || '') : '', lang: b ? (b.lang || 'bash') : 'bash'
         };
         this.formError = ''; this.metaMsg = '';
         this.bookmarkDialog = true;
@@ -628,21 +670,47 @@
       },
       async saveBookmark() {
         this.formError = '';
-        var payload = {
-          op: this.editingId ? 'update' : 'create', kind: 'bookmark',
-          data: {
-            id: this.editingId || null, title: this.form.title, url: this.form.url,
-            description: this.form.description, favicon: this.form.favicon,
-            folder_id: this.form.folder_id || null, tag_ids: this.form.tag_ids,
-            starred: this.form.starred, pinned: this.form.pinned, read_later: this.form.read_later
-          }
+        var isScript = this.form.kind === 'script';
+        if (!this.form.title.trim()) { this.formError = '标题不能为空'; return; }
+        if (isScript && !this.form.code.trim()) { this.formError = '脚本内容不能为空'; return; }
+        var data = {
+          id: this.editingId || null, title: this.form.title,
+          description: this.form.description,
+          folder_id: this.form.folder_id || null, tag_ids: this.form.tag_ids,
+          starred: this.form.starred, pinned: this.form.pinned, read_later: this.form.read_later,
+          kind: this.form.kind
         };
+        if (isScript) {
+          data.code = this.form.code;
+          data.lang = this.form.lang || 'bash';
+        } else {
+          if (!this.form.url.trim()) { this.formError = '链接不能为空'; return; }
+          data.url = this.form.url;
+          data.favicon = this.form.favicon;
+        }
+        var payload = { op: this.editingId ? 'update' : 'create', kind: 'bookmark', data: data };
         try {
           await this.api('/admin/mutate', { method: 'POST', body: payload });
           this.bookmarkDialog = false;
           await this.loadData();
-          this.toastMsg(this.editingId ? '书签已更新' : '书签已添加');
+          this.toastMsg(this.editingId ? (isScript ? '脚本已更新' : '书签已更新') : (isScript ? '脚本已添加' : '书签已添加'));
         } catch (e) { this.formError = e.message; }
+      },
+      // 复制脚本文本到剪贴板（仅复制，绝不执行）
+      async copyScript(b) {
+        var text = b.code || '';
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+            this.toastMsg('脚本已复制，可直接粘贴使用');
+          } else {
+            var ta = document.createElement('textarea');
+            ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+            document.body.appendChild(ta); ta.select();
+            document.execCommand('copy'); document.body.removeChild(ta);
+            this.toastMsg('脚本已复制');
+          }
+        } catch (e) { this.toastMsg('复制失败，请手动选中'); }
       },
       async removeBookmark(b) {
         if (!window.confirm('确定删除「' + b.title + '」？将移入回收站。')) return;
@@ -829,12 +897,14 @@
           { id: 'recent', label: '最近添加', icon: 'clock-3', hint: '视图' },
           { id: 'star', label: '星标收藏', icon: 'star', hint: '视图' },
           { id: 'later', label: '稍后读', icon: 'bookmark-check', hint: '视图' },
+          { id: 'script', label: '脚本收藏', icon: 'terminal', hint: '视图' },
           { id: 'theme', label: this.darkMode ? '切换为浅色模式' : '切换为深色模式', icon: 'moon', hint: '外观' },
           { id: 'list', label: '列表视图', icon: 'list', hint: '外观' },
           { id: 'grid', label: '卡片视图', icon: 'layout-grid', hint: '外观' }
         ];
         if (this.isAdmin) {
           list.push({ id: 'add', label: '添加书签', icon: 'plus', hint: '管理' });
+          list.push({ id: 'add-script', label: '新建脚本收藏', icon: 'terminal', hint: '管理' });
           list.push({ id: 'settings', label: '打开设置中心', icon: 'settings-2', hint: '管理' });
           list.push({ id: 'export', label: '导出备份', icon: 'download', hint: '管理' });
         }
@@ -847,9 +917,11 @@
         var bks = [];
         if (q) {
           bks = this.bookmarks.filter(function (b) {
-            return b.trashed || b.archived ? false : [b.title, b.url, b.domain].some(function (v) { return String(v || '').toLowerCase().indexOf(q) >= 0; });
+            if (b.trashed || b.archived) return false;
+            var fields = b.kind === 'script' ? [b.title, b.code, b.lang] : [b.title, b.url, b.domain];
+            return fields.some(function (v) { return String(v || '').toLowerCase().indexOf(q) >= 0; });
           }).slice(0, 6).map(function (b) {
-            return { type: 'bookmark', id: 'b' + b.id, label: b.title, icon: 'globe', hint: b.domain, bookmarkId: b.id };
+            return { type: 'bookmark', id: 'b' + b.id, label: b.title, icon: b.kind === 'script' ? 'terminal' : 'globe', hint: b.kind === 'script' ? (b.lang || '脚本') : b.domain, bookmarkId: b.id };
           });
         }
         return cmds.concat(bks).slice(0, 12);
@@ -871,19 +943,23 @@
         if (r.type === 'cmd') {
           var self = this;
           switch (r.id) {
-            case 'all': case 'recent': case 'star': case 'later': self.selectView(r.id); break;
+            case 'all': case 'recent': case 'star': case 'later': case 'script': self.selectView(r.id); break;
             case 'theme': self.toggleDark(); break;
             case 'list': self.viewMode = 'list'; break;
             case 'grid': self.viewMode = 'grid'; break;
-            case 'add': self.openBookmarkDialog(null); break;
+            case 'add': self.openBookmarkDialog(null, 'link'); break;
+            case 'add-script': self.openBookmarkDialog(null, 'script'); break;
             case 'settings': self.openSettings(); break;
             case 'export': self.exportData(); break;
           }
         } else if (r.type === 'bookmark') {
           var bk = this.bookmarks.find(function (x) { return x.id === r.bookmarkId; });
           if (bk) {
-            var url = this.safeUrl(bk.url);
-            if (url !== '#') { this.trackVisit(bk); window.open(url, '_blank', 'noopener,noreferrer'); }
+            if (bk.kind === 'script') this.copyScript(bk);
+            else {
+              var url = this.safeUrl(bk.url);
+              if (url !== '#') { this.trackVisit(bk); window.open(url, '_blank', 'noopener,noreferrer'); }
+            }
           }
         }
       },
@@ -906,24 +982,87 @@
         } catch (e) { this.toastMsg('复制失败'); }
       },
 
-      openFolderDialog() { this.simpleDialog = 'folder'; this.simpleName = ''; this.simpleParent = ''; this.simpleColor = '#3B49DF'; },
-      openTagDialog() { this.simpleDialog = 'tag'; this.simpleName = ''; this.simpleParent = ''; this.simpleColor = '#3B49DF'; },
+      openFolderDialog() { this.simpleDialog = 'folder'; this.simpleEditingId = null; this.simpleName = ''; this.simpleParent = ''; this.simpleColor = '#3B49DF'; },
+      openTagDialog() { this.simpleDialog = 'tag'; this.simpleEditingId = null; this.simpleName = ''; this.simpleParent = ''; this.simpleColor = '#3B49DF'; },
       async saveSimple() {
         if (!this.simpleName.trim()) return;
+        var isFolder = this.simpleDialog === 'folder';
+        var data = isFolder
+          ? { name: this.simpleName, parent_id: this.simpleParent || null, icon: 'folder', sort_order: 99 }
+          : { name: this.simpleName, color: this.simpleColor };
+        if (this.simpleEditingId && isFolder) data.id = this.simpleEditingId;
         try {
           await this.api('/admin/mutate', {
             method: 'POST',
             body: {
-              op: 'create', kind: this.simpleDialog === 'folder' ? 'folder' : 'tag',
-              data: this.simpleDialog === 'folder'
-                ? { name: this.simpleName, parent_id: this.simpleParent || null, icon: 'folder', sort_order: 99 }
-                : { name: this.simpleName, color: this.simpleColor }
+              op: this.simpleEditingId && isFolder ? 'update' : 'create',
+              kind: isFolder ? 'folder' : 'tag',
+              data: data
             }
           });
           this.simpleDialog = null;
           await this.loadData();
-          this.toastMsg('创建成功');
+          this.toastMsg(this.simpleEditingId && isFolder ? '文件夹已更新' : '创建成功');
         } catch (e) { this.toastMsg(e.message); }
+      },
+
+      // ---------- 文件夹管理 ----------
+      // 打开编辑弹窗（复用 simpleDialog，带 id 与防循环父级）
+      editFolder(f) {
+        this.folderManage = null;
+        this.simpleDialog = 'folder';
+        this.simpleEditingId = f.id;
+        this.simpleName = f.name;
+        this.simpleParent = f.parent_id ? String(f.parent_id) : '';
+      },
+      // 打开删除弹窗，列出可选转移目标（排除自身及后代）
+      deleteFolder(f) {
+        this.folderManage = f;
+        this.folderManageMode = 'delete';
+        this.folderManageName = f.name;
+        this.folderManageMoveTo = '';
+        this.folderBusy = false;
+      },
+      get folderMoveTargets() {
+        if (!this.folderManage) return [];
+        var excluded = new Set([this.folderManage.id]);
+        var f = this.folderManage;
+        var changed = true;
+        while (changed) {
+          changed = false;
+          for (var i = 0; i < this.folders.length; i++) {
+            var x = this.folders[i];
+            if (x.parent_id && excluded.has(Number(x.parent_id)) && !excluded.has(Number(x.id))) { excluded.add(Number(x.id)); changed = true; }
+          }
+        }
+        return this.flatFolders.filter(function (x) { return !excluded.has(Number(x.id)); });
+      },
+      // 该文件夹（含子树）内的书签数，用于删除提示
+      folderBookmarkCount(f) {
+        var self = this;
+        var ids = new Set([f.id]);
+        var changed = true;
+        while (changed) {
+          changed = false;
+          for (var i = 0; i < self.folders.length; i++) {
+            var x = self.folders[i];
+            if (x.parent_id && ids.has(Number(x.parent_id)) && !ids.has(Number(x.id))) { ids.add(Number(x.id)); changed = true; }
+          }
+        }
+        return this.bookmarks.filter(function (b) { return !b.trashed && b.folder_id && ids.has(Number(b.folder_id)); }).length;
+      },
+      async confirmDeleteFolder() {
+        if (this.folderBusy || !this.folderManage) return;
+        this.folderBusy = true;
+        try {
+          var data = { id: this.folderManage.id };
+          if (this.folderManageMoveTo !== '') data.move_to = Number(this.folderManageMoveTo);
+          await this.api('/admin/mutate', { method: 'POST', body: { op: 'delete', kind: 'folder', data: data } });
+          this.folderManage = null;
+          await this.loadData();
+          this.toastMsg('文件夹已删除');
+        } catch (e) { this.toastMsg(e.message); }
+        finally { this.folderBusy = false; }
       },
 
       // ---------- 批量操作 ----------
